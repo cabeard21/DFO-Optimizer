@@ -28,7 +28,7 @@ Joint lifecycle scoring has tighter prerequisites. A touch-only chain needs veri
 
 ## M7 evidence
 
-Run `dfo ui`, select **Gear & Loadouts** and search the **Best owned**, **Budget upgrades** and **Theoretical BIS** examples. Save the results, then inspect them in **Compare Builds**. To reproduce a run elsewhere, export its archive, open it in the second installation's local library and inspect the ruleset status before comparing scores. **Spell Lab** supports fixed-spell scaling and encounter searches. **Progression** displays the next action and checkpoint outcomes. [User commands](../README.md) · [Browser tests](../tests/test_workbench_browser.py)
+Run `dfo ui`, select **Gear & Loadouts**, and configure a search or open your request JSON. Save the results, then inspect them in **Compare Builds**. To reproduce a run elsewhere, export its archive, open it in the second installation's local library and inspect the ruleset status before comparing scores. **Spell Lab** supports fixed-spell scaling and encounter searches. **Progression** displays the next action and checkpoint outcomes. [User commands](../README.md) · [Browser tests](../tests/test_workbench_browser.py)
 
 The workbench preserves the original representation of imported JSON numbers when a player attaches a character or changes another field. For example, a player can change target HP and keep both a `1.0` price factor and an observation ID of `9007199254740993`. The Node tests exercise modern and older browser JSON parsers and check that comparison ignores object-key order while distinguishing different frozen numbers. [Editor regression tests](../tests/test_workbench_exact_json.py)
 

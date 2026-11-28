@@ -223,12 +223,9 @@ def _combat(args, bundle):
         service = optimize_firmament
         factory = _firmament.CancelToken
     elif args.command == "gear":
-        from . import _gear, gear
+        from . import gear
         service = gear.optimize_gear if args.action == "optimize" else gear.evaluate_gear
-        factory = _gear.CancelToken
-        if "encounter" in request:
-            from . import _lifecycle
-            factory = _lifecycle.CancelToken
+        factory = gear.cancel_token_factory(request)
     else:
         from . import _spells, spells
         service = spells.evaluate_spell if args.command == "evaluate" else spells.optimize_spells

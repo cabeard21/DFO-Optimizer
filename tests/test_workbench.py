@@ -108,11 +108,37 @@ def test_firmament_job_freezes_profile_and_rejects_stale_adoption(site, monkeypa
     assert call(site, "/api/jobs", gear)[0] == 400
 
 
-def test_service_examples_exports_and_reopened_archive(site):
+def request_fixture(name):
+    return json.loads((Path(__file__).parents[1] / "examples" / (name + ".json")).read_bytes())
+
+
+def test_melee_npc_catalog_builds_a_reproducible_one_opponent_encounter(site):
+    _, meta = call(site, "/api/meta")
+    targets = {target["id"]: target["name"] for target in meta["catalog"]["gear_melee_targets"]}
+    assert targets == {"143": "Barbarian", "144": "Warrior", "145": "Knight"}
+    endpoint = "/api/gear/melee-target?npc=144&level=10"
+    status, encounter = call(site, endpoint)
+    assert status == 200 and call(site, endpoint) == (200, encounter)
+    assert len(encounter["seeds"]) == len(set(encounter["seeds"])) == 32
+    scene = encounter["scenario"]
+    target, = scene["enemies"]
+    physical, = scene["physical"]["enemies"]
+    assert target["id"] == "Warrior" and target["level"] == physical["level"] == 10
+    assert target["hp"] == 95 and physical["skills"] == [80] * 35
+    assert scene["horizon_us"] == 15_000_000 and target["x_mm"] == 1_000
+    assert [s["time_us"] for s in scene["incoming"]] == list(range(1_000_000, 15_000_000, 2_000_000))
+    assert call(site, "/api/gear/melee-target?npc=143&level=10")[1]["seeds"] == encounter["seeds"]
+    assert call(site, "/api/gear/melee-target?npc=0&level=10")[0] == 400
+    assert call(site, "/api/gear/melee-target?npc=144&level=0")[0] == 400
+
+
+def test_service_exports_and_reopened_archive(site):
     from dfo_optimizer.gear import optimize_gear
     _, meta = call(site, "/api/meta")
-    assert {"gear-bis","gear-owned","gear-budget"} <= set(meta["examples"])
-    _, request = call(site, "/api/examples/gear-budget")
+    assert "examples" not in meta and "discovery_presets" not in meta
+    assert call(site, "/api/examples/gear-budget")[0] == 404
+    assert call(site, "/api/jobs", {"action":"gear optimize","source":{"example":"gear-budget"}})[0] == 400
+    request = request_fixture("gear-budget")
     code, job = call(site, "/api/jobs", {"action":"gear optimize","request":request, "mode":"request"})
     assert code == 202
     done = finish(site,job["id"])
@@ -126,8 +152,21 @@ def test_service_examples_exports_and_reopened_archive(site):
     assert call(site, "/api/import/archive", archive)[0] == 400
 
 
+def test_gear_tradeoff_job_uses_one_admitted_search(site):
+    request = request_fixture("gear-budget")
+    request["search"]["secondary_metrics"] = ["damage_per_sp", "gear_gold"]
+    request["marginals"] = False
+    code, job = call(site, "/api/jobs", {"action": "gear optimize", "request": request, "mode": "request"})
+    assert code == 202
+    done = finish(site, job["id"])
+    assert done["state"] == "completed", done["error"]
+    assert done["progress"]["preview_runs"] == done["progress"]["preview_nodes"] == 0
+    assert done["request"] == request
+    assert len(done["result"]["tradeoffs"]["frontiers"]) == 2
+
+
 def test_class_export_and_real_zip_import(site):
-    _, req = call(site,"/api/examples/max-intelligence")
+    req = request_fixture("max-intelligence")
     _, job = call(site,"/api/jobs",{"action":"class optimize","request":req})
     final = finish(site,job["id"])
     candidate = final["result"]["candidates"][0]
@@ -141,13 +180,9 @@ def test_class_export_and_real_zip_import(site):
     assert selected["value"]["schema_version"] == 2
 
 
-def test_discovery_presets_and_export_of_selected_lifecycle_family(site):
+def test_export_of_selected_lifecycle_family(site):
     _, meta = call(site, "/api/meta")
-    assert "early" in {row["id"] for row in meta["discovery_presets"]}
-    _, practical = call(site, "/api/examples/discovery-early")
-    assert practical["class_search"]["profile"] == "spellcaster_discovery_v1"
-    assert call(site, "/api/examples/discovery-unknown")[0] == 404
-    _, job = call(site, "/api/jobs", {"action":"build optimize", "source":{"example":"build-lifecycle"}})
+    _, job = call(site, "/api/jobs", {"action":"build optimize", "request":request_fixture("build-lifecycle")})
     result = finish(site, job["id"])["result"]
     selected = result["candidates"][0]["family"]
     from urllib.parse import urlencode
@@ -164,8 +199,9 @@ def test_discovery_presets_and_export_of_selected_lifecycle_family(site):
 def test_discovery_incumbent_uses_one_budget(site, monkeypatch):
     from threading import Event
     from dfo_optimizer import workbench_jobs
+    from dfo_optimizer.discovery_presets import discovery_preset
 
-    _, request = call(site, "/api/examples/discovery-early")
+    request = discovery_preset("early")
     released = Event()
     calls = []
     def execute(action, frozen, token, *, on_incumbent):
@@ -197,7 +233,7 @@ def test_upload_and_archive_preserve_exact_json_values(site):
     assert frozen["large"] == 9_007_199_254_740_993 and type(frozen["weight"]) is float
     _, job = call(site, "/api/jobs", {"action":"class validate","source":{"upload":identifier}})
     assert type(job["request"]["weight"]) is float and job["request_hash"] == digest(frozen)
-    _, plan = call(site, "/api/jobs", {"action":"progression plan","source":{"example":"progression-tradeoffs"}})
+    _, plan = call(site, "/api/jobs", {"action":"progression plan","request":request_fixture("progression-tradeoffs")})
     result = finish(site, plan["id"])["result"]
     _, archive = call(site, "/api/jobs/"+plan["id"]+"/export?archive=1")
     _, stored = call(site, "/api/library/item", {"job_id":plan["id"],"label":"First plan"})
@@ -221,9 +257,6 @@ def test_path_isolation_and_ruleset_mismatch(site):
     assert call(site, "/api/jobs", {},headers={"Origin":"https://unrelated.invalid"})[0] == 403
     assert call(site, "/api/examples/unknown")[0] == 404
     assert call(site, "/api/import/result", {"ruleset_hash":"old","result_hash":"x"})[1]["warnings"]
-    for name in ("build-creation-to-cap","build-replan","progression-legacy-gap"):
-        code, doc = call(site, "/api/examples/"+name)
-        assert code == 200 and "_file\"" not in json.dumps(doc)
 
 
 @pytest.mark.parametrize(("raw","expected"),[
@@ -276,7 +309,7 @@ def test_library_survives_another_port_and_rejects_invalid_writes(site):
 ])
 def test_http_results_match_cli_and_replay(site,tmp_path,action,sample,argv):
     from dfo_optimizer.cli import main
-    _, request = call(site,"/api/examples/"+sample)
+    request = request_fixture(sample)
     _, job = call(site,"/api/jobs",{"action":action, "request":request})
     final = finish(site,job["id"])
     assert final["state"] == "completed", final["error"]

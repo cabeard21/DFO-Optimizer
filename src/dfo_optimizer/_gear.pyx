@@ -9,6 +9,7 @@ include "_firmament_projection.pxi"
 cdef extern from "gear_search.hpp" namespace "dfo_gear":
     cdef cppclass Cancel:
         void cancel() noexcept
+        cpp_bool cancelled() noexcept
         cpp_bool has_incumbent() noexcept
     cdef cppclass Option:
         int mods[8]
@@ -32,6 +33,8 @@ cdef extern from "gear_search.hpp" namespace "dfo_gear":
         int intelligence, quarters, bonus, post_sp, current_int
         cpp_bool uncertain_worn
         cpp_bool firmament_enabled
+        cpp_bool secondary[3]
+        int gold_index
         Channels firmament
         Projection projection
     cdef cppclass SpellPoint:
@@ -41,9 +44,12 @@ cdef extern from "gear_search.hpp" namespace "dfo_gear":
     cdef cppclass Point:
         SpellPoint spell
         int changes, pieces
+        int remaining_sp
+        uint64_t gear_gold
         int slot(int) noexcept
     cdef cppclass Report:
         vector[Point] points
+        const vector[Point]& frontier(int) noexcept
         uint64_t nodes, pruned, leaves, evaluations, hits, misses, work_bytes, product
         double first_seconds
         cpp_bool sampled
@@ -55,6 +61,8 @@ cdef class CancelToken:
     cdef Cancel flag
     def cancel(self):
         self.flag.cancel()
+    def cancelled(self):
+        return bool(self.flag.cancelled())
     def has_incumbent(self):
         return bool(self.flag.has_incumbent())
 
@@ -100,13 +108,23 @@ cdef vector[Slot] _slots(object domains, int n):
         result.push_back(s)
     return result
 
+cdef dict _row(Point p):
+    return {"slots":tuple([p.slot(i) for i in range(27)]),
+            "recipe":tuple([p.spell.setting(i) for i in range(7)]),
+            "health_loss_sum":p.spell.loss,"outcomes":p.spell.outcomes,
+            "cost_sp":p.spell.cost,"rate_200":p.spell.rate_200,
+            "changed_slots":p.changes}
+
+
 def traverse(context, axes, items, slots, budget, *, max_nodes, memory_bytes,
              wall_seconds, per_state, CancelToken cancel=None, empty_mask=0,
-             capacity=(-1,0,-1,-1,0,False), firmament=None):
+             capacity=(-1,0,-1,-1,0,False), firmament=None, secondary_metrics=(), gold_index=-1):
     cdef Context ctx=prepare_context(context)
     cdef Config cfg
     cdef Report out
     cdef Point p
+    cdef int metric_index
+    cdef size_t index
     cdef CancelToken token=CancelToken() if cancel is None else cancel
     if len(axes)!=7:
         raise ValueError("expected seven spell axes")
@@ -115,6 +133,18 @@ def traverse(context, axes, items, slots, budget, *, max_nodes, memory_bytes,
             raise ValueError("spell axis must be sorted and unique")
         cfg.axes.push_back([_bounded(v,"spell setting",lo,hi) for v in axis])
     cfg.budget=[_bounded(v,"budget",0,(1<<53)-1) for v in budget]
+    metric_indices = {"damage_per_sp": -1, "cost_sp": 0, "remaining_sp": 1, "gear_gold": 2}
+    if (not isinstance(secondary_metrics,(list,tuple)) or
+            any(type(key) is not str or key not in metric_indices for key in secondary_metrics) or
+            len(set(secondary_metrics)) != len(secondary_metrics)):
+        raise ValueError("invalid secondary gear metrics")
+    cfg.gold_index = _bounded(gold_index,"gold currency index",-1,len(budget)-1)
+    if "gear_gold" in secondary_metrics and cfg.gold_index < 0:
+        raise ValueError("gear_gold requires a gold currency index")
+    for key in secondary_metrics:
+        metric_index = metric_indices[key]
+        if metric_index >= 0:
+            cfg.secondary[metric_index] = True
     cfg.items=_items(items,len(budget))
     cfg.slots=_slots(slots,len(items))
     cfg.max_nodes=_bounded(max_nodes,"max_nodes",0,(1<<63)-1)
@@ -142,14 +172,27 @@ def traverse(context, axes, items, slots, budget, *, max_nodes, memory_bytes,
         out=search(cfg,ctx,token.flag)
     rows=[]
     for p in out.points:
-        rows.append({"slots":tuple([p.slot(i) for i in range(27)]),
-                     "recipe":tuple([p.spell.setting(i) for i in range(7)]),
-                     "health_loss_sum":p.spell.loss,"outcomes":p.spell.outcomes,
-                     "cost_sp":p.spell.cost,"rate_200":p.spell.rate_200,
-                     "changed_slots":p.changes})
-    return {"results":rows,"termination":("exhausted","node_limit","time_limit","memory_limit","cancelled")[out.end],
+        rows.append(_row(p))
+    result = {"results":rows,"termination":("exhausted","node_limit","time_limit","memory_limit","cancelled")[out.end],
             "nodes":out.nodes,"pruned":out.pruned,"leaves":out.leaves,"evaluations":out.evaluations,
             "cache_hits":out.hits,"cache_misses":out.misses,"work_bytes":out.work_bytes,
             "first_feasible_seconds":out.first_seconds if out.first_seconds>=0 else None,
             "uncertain_sp_recipes":out.uncertain_sp,
             "spell_grid_cardinality":out.product,"sampled_spells":bool(out.sampled)}
+    if secondary_metrics:
+        frontiers = {}
+        for key in secondary_metrics:
+            metric_index = metric_indices[key]
+            rows = []
+            for index in range(out.frontier(metric_index).size()):
+                p = out.frontier(metric_index)[index]
+                if metric_index < 0 and not p.spell.cost:
+                    continue
+                row = _row(p)
+                row["remaining_sp"] = p.remaining_sp
+                if cfg.gold_index >= 0:
+                    row["gear_gold"] = p.gear_gold
+                rows.append(row)
+            frontiers[key] = rows
+        result["frontier_results"] = frontiers
+    return result

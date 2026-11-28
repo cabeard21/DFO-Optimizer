@@ -115,16 +115,10 @@ function opportunities(req,catalog,change){
   ])];
 }
 
-function comparisons(req,change){
+function comparisons(req){
   const families=req.families??[];
-  const baselines=[["m1-breton-caster","Breton caster"],["comparison-high-elf-caster","High Elf caster"]];
-  return fold("Comparison classes",[
-    ...baselines.map(([baseline,label])=>check(label,families.some(f=>f.baseline_id===baseline),active=>{
-      const next=active?[...families,{id:baseline,baseline_id:baseline}]:families.filter(f=>f.baseline_id!==baseline);
-      change({...req,families:next});
-    })),
-    ...(families.length?[table(["Family","Source"],families.map(f=>[f.id,f.baseline_id??"Imported class"]))]:[])
-  ]);
+  return fold("Comparison classes",families.length?
+    [table(["Family","Source"],families.map(f=>[f.id,f.baseline_id??"Imported class"]))]:[]);
 }
 
 function thoroughness(req,change,defaults){
@@ -146,7 +140,7 @@ function thoroughness(req,change,defaults){
 
 export function discoveryEditor(req,catalog,change,defaults){
   const query=req.class_search;
-  if(!query)return [el("p","Choose a discovery preset or open a request with a class search.","warning")];
+  if(!query)return [el("p","Open your discovery request to configure class search and progression.","note")];
   const setQuery=patch=>change({...req,class_search:{...query,...patch}});
   const setBudget=patch=>change({...req,search:{...req.search,...patch}});
   const races=query.race_ids??catalog.races.map(r=>r.id);
@@ -182,7 +176,8 @@ export function discoveryEditor(req,catalog,change,defaults){
     ...opportunities(req,catalog,change),gear(req,change),
     thoroughness(req,change,defaults),
     field("Class admission strategy",select([["adaptive","Adaptive refinement"],["diverse","Mechanics-guided panel"],
-      ["exhaustive","Exhaustive finite domain"],["examples","Diagnostic examples"]],req.class_admission_strategy??"adaptive",
+      ["exhaustive","Exhaustive finite domain"],...(req.class_admission_strategy==="examples"?
+        [["examples","Imported diagnostic panel"]]:[])],req.class_admission_strategy??"adaptive",
       v=>change({...req,class_admission_strategy:v}))),
     fold("Computational budget",[
       numberField("Total search nodes",req.search?.max_nodes??100000,v=>setBudget({max_nodes:v}),1,Number.MAX_SAFE_INTEGER),
@@ -190,6 +185,6 @@ export function discoveryEditor(req,catalog,change,defaults){
       numberField("Memory ceiling in MiB",(req.search?.memory_bytes??(128*1024*1024))/1048576,v=>setBudget({memory_bytes:v*1048576}),1,4096),
       numberField("Candidate panel size",query.top_k??20,v=>setQuery({top_k:v}),1,10000)
     ]),
-    comparisons(req,change)
+    comparisons(req)
   ];
 }

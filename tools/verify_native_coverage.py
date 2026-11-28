@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "dfo_optimizer"
-EXTENSIONS = ("_native", "_spells", "_gear", "_progression", "_spellbook", "_lifecycle", "_encounter", "_firmament")
+EXTENSIONS = ("_native", "_spells", "_gear", "_progression", "_spellbook", "_lifecycle", "_encounter",
+              "_firmament", "_gear_melee")
 HEADERS = tuple(sorted(path.name for path in PACKAGE.glob("*.hpp")))
 FLAGS = ["-std=c++17", "-O0", "-fPIC", "-fno-fast-math", "-ffp-contract=off",
          "--coverage", "-fprofile-abs-path"]

@@ -12,7 +12,7 @@ from .firmament_profiles import FirmamentProfiles, ProfileChanged, public_profil
 from .ruleset import DATA, load_ruleset
 from .workbench_files import Library, default_library, export_job, imported, library_item, upload_save
 from .workbench_jobs import Jobs, QueueFull, RulesetMismatch, digest
-from .workbench_services import metadata, read_example
+from .workbench_services import metadata
 
 
 ASSETS = DATA / "workbench"
@@ -125,6 +125,11 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self,path,query):
         if path == "/api/meta":
             return self._reply(200,metadata())
+        if path == "/api/gear/melee-target":
+            from .gear_melee_targets import melee_target_encounter
+            if set(query) != {"npc", "level"} or not re.fullmatch(r"[0-9]{1,3}", query["level"]):
+                raise ValueError("Supply a target NPC and character level")
+            return self._reply(200, melee_target_encounter(query["npc"], int(query["level"])))
         if path == "/api/firmament/catalog":
             from .firmament import firmament_catalog
             return self._reply(200, firmament_catalog())
@@ -147,9 +152,6 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(item.get(key),dict):
                 raise ValueError("This item has no "+key)
             return self._reply(200,item[key],filename="dfo-"+key+".json")
-        if path.startswith("/api/examples/"):
-            return self._reply(200,read_example(path.removeprefix("/api/examples/")),
-                               filename="dfo-request.json" if query.get("download") == "1" else None)
         if path.startswith("/api/uploads/"):
             return self._reply(200,self.server.request_upload(path.removeprefix("/api/uploads/")),filename="dfo-request.json")
         job = JOB_PATH.fullmatch(path)
@@ -289,9 +291,7 @@ class Handler(BaseHTTPRequestHandler):
         selector, identifier = next(iter(source.items()))
         if not isinstance(identifier,str):
             raise ValueError("A source ID must be a string")
-        if selector == "example":
-            value = read_example(identifier)
-        elif selector == "upload":
+        if selector == "upload":
             value = self.server.request_upload(identifier)
         elif selector in ("job_result","library_result","library_request"):
             entry = self.server.jobs.get(identifier) if selector == "job_result" else self.server.library.item(identifier)
@@ -312,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
         except ProfileChanged as exc:
             self._reply(409, {"error": str(exc)})
         except KeyError:
-            self._reply(404,{"error":"Unknown job or packaged example"})
+            self._reply(404,{"error":"Unknown local item"})
         except (ValueError,TypeError,RecursionError) as exc:
             self._reply(400,{"error":str(exc)})
         except (ConnectionError,TimeoutError):

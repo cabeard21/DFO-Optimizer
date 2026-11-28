@@ -1,4 +1,4 @@
-import {action, disclosure, el, field, format, panel, pretty, select, table} from "./view.js";
+import {action, disclosure, el, field, format, panel, pretty, select, spellElements, spellRanges, table} from "./view.js";
 
 const metrics = [
   ["worst_clear_rate", "Lowest scenario clear rate", "percent"],
@@ -91,11 +91,9 @@ const percent=v=>Number.isFinite(v)?format(100*v)+"%":"Unreported";
 
 function spellMakerRecipes(row) {
   const example=row.progression?.rolls?.find(r=>r.seed===row.progression.representative_seed);
-  const reach=["Self","Touch","Single target at range","Close area","Area at range"];
-  const elements=["Fire","Frost","Poison","Shock","Magic"];
   const effects={"4,0":"Damage Health","10,8":"Heal Health","18,255":"Regeneration","35,255":"Shield"};
   const recipes=(example?.stages||[]).flatMap(stage=>(stage.spells||[]).filter(s=>Number.isFinite(s.gold)).map(s=>[
-    stageNames[stage.stage],reach[s.range_type],elements[s.element],s.gold,s.effects.map(({effect_id,...settings})=>
+    stageNames[stage.stage],spellRanges[s.range_type],spellElements[s.element],s.gold,s.effects.map(({effect_id,...settings})=>
       (effects[effect_id]||effect_id)+". "+Object.entries(settings).map(([key,value])=>pretty(key)+" "+value).join(", ")).join(" / ")
   ]));
   if(!recipes.length)return [];

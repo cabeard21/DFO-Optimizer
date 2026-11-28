@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -20,6 +21,7 @@ using RecipeKey = std::array<int, 7>;
 struct Cancel {
     std::atomic<bool> stopped{false}, ready{false};
     void cancel() noexcept { stopped.store(true); }
+    bool cancelled() const noexcept { return stopped.load(); }
     bool has_incumbent() const noexcept { return ready.load(); }
 };
 struct Option {
@@ -43,6 +45,8 @@ struct Config {
     int intelligence=-1, quarters=0, bonus=-1, post_sp=-1, current_int=0;
     bool uncertain_worn=false;
     bool firmament_enabled=false;
+    bool secondary[3]{};
+    int gold_index=-1;
     dfo_firmament::Channels firmament{};
     dfo_firmament::Projection projection{};
 };
@@ -56,11 +60,17 @@ struct Point {
     SpellPoint spell;
     Slots slots{};
     int changes = 0, pieces = 0;
+    int remaining_sp = 0;
+    uint64_t gear_gold = 0;
     int slot(int i) const { return slots.at(i); }
     int setting(int i) const { return spell.recipe.at(i); }
 };
 struct Report {
     std::vector<Point> points;
+    std::array<std::vector<Point>, 3> secondary;
+    const std::vector<Point>& frontier(int axis) const {
+        return axis < 0 ? points : secondary.at(axis);
+    }
     int end = 0;  // exhaustion, nodes, wall, memory, cancel
     uint64_t nodes = 0, pruned = 0, leaves = 0, evaluations = 0, hits = 0, misses = 0;
     uint64_t work_bytes = 0, product = 1;
@@ -109,6 +119,21 @@ inline bool dominates(const SpellPoint& a, const SpellPoint& b) {
     return order(a,b,true)>=0 && order(a,b,false)>=0;
 }
 
+enum Secondary { cast_cost, reserve_sp, purchase_gold };
+
+inline bool covers(const Point& a, const Point& b, int axis) {
+    if (axis < 0) return dominates(a.spell, b.spell);
+    if (order(a.spell, b.spell, true) < 0) return false;
+    if (axis == cast_cost) return a.spell.cost <= b.spell.cost;
+    if (axis == reserve_sp) return a.remaining_sp >= b.remaining_sp;
+    return a.gear_gold <= b.gear_gold;
+}
+
+struct SpellCache {
+    std::vector<SpellPoint> legacy, cheap;
+    std::optional<SpellPoint> fastest;
+};
+
 class Traversal {
     const Config& cfg;
     const dfo_spell::Context& base;
@@ -118,9 +143,9 @@ class Traversal {
     std::vector<bool> used;
     std::vector<uint64_t> spent;
     Report out;
-    std::map<Mods, std::vector<SpellPoint>> cache;
+    std::map<Mods, SpellCache> cache;
     uint64_t fixed_bytes = 0, cache_bytes = 0;
-    std::vector<SpellPoint> local;
+    SpellCache local;
     dfo_spell::Grid grid;
     bool cacheable = true;
     uint64_t polls = 0;
@@ -142,28 +167,35 @@ class Traversal {
         return true;
     }
     bool fits(uint64_t extra) {
-        const auto bytes = fixed_bytes + cache_bytes + (grid.sums.capacity()+grid.by_raw.capacity())*sizeof(int64_t) + out.points.capacity()*sizeof(Point)
-                         + local.capacity()*sizeof(SpellPoint) + extra;
+        auto bytes = fixed_bytes + cache_bytes + (grid.sums.capacity()+grid.by_raw.capacity())*sizeof(int64_t)
+                   + out.points.capacity()*sizeof(Point)
+                   + (local.legacy.capacity()+local.cheap.capacity())*sizeof(SpellPoint) + extra;
+        for (const auto& frontier : out.secondary) bytes += frontier.capacity()*sizeof(Point);
         if (bytes > cfg.memory_bytes) return false;
         out.work_bytes = std::max(out.work_bytes, bytes);
         return true;
     }
-    void publish(const SpellPoint& spell) {
+    Point point(const SpellPoint& spell, int available_sp) const {
         Point p;
         p.spell = spell;
         p.slots = selected;
+        p.remaining_sp = available_sp - spell.cost;
+        if (cfg.gold_index >= 0) p.gear_gold = spent[cfg.gold_index];
         for (const Slot& slot : cfg.slots) {
             p.pieces += selected[slot.id] >= 0;
             p.changes += selected[slot.id] != slot.current;
         }
-        for (auto& q : out.points) {
-            if (!dominates(q.spell, spell)) continue;
-            if (dominates(spell,q.spell) && better_tie(p,q)) q = p;
+        return p;
+    }
+    void publish(const Point& p, int axis) {
+        auto& points = axis < 0 ? out.points : out.secondary[axis];
+        for (auto& q : points) {
+            if (!covers(q,p,axis)) continue;
+            if (covers(p,q,axis) && better_tie(p,q)) q = p;
             return;
         }
-        auto& points = out.points;
         points.erase(std::remove_if(points.begin(), points.end(), [&](const Point& q) {
-            return dominates(spell, q.spell);
+            return covers(p,q,axis);
         }), points.end());
         if (points.size() == points.capacity()) {
             const auto next = std::max<size_t>(1, 2*points.size());
@@ -173,22 +205,25 @@ class Traversal {
         points.push_back(p);
         if (out.first_seconds < 0) { out.first_seconds = elapsed(); flag.ready.store(true); }
     }
-    void remember(const SpellPoint& p) {
+    void remember(const SpellPoint& p, std::vector<SpellPoint>& rows, bool cheap) {
         if (!cacheable) return;
-        for (auto& q : local) {
-            if (!dominates(q,p)) continue;
-            if (dominates(p,q) && p.recipe < q.recipe) q = p;
+        const auto dominates_here = [cheap](const SpellPoint& a, const SpellPoint& b) {
+            return cheap ? a.cost <= b.cost && order(a,b,true) >= 0 : dominates(a,b);
+        };
+        for (auto& q : rows) {
+            if (!dominates_here(q,p)) continue;
+            if (dominates_here(p,q) && p.recipe < q.recipe) q = p;
             return;
         }
-        local.erase(std::remove_if(local.begin(), local.end(), [&](const SpellPoint& q) {
-            return dominates(p,q);
-        }), local.end());
-        if (local.size() == local.capacity()) {
-            const auto next = std::max<size_t>(1, 2*local.size());
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const SpellPoint& q) {
+            return dominates_here(p,q);
+        }), rows.end());
+        if (rows.size() == rows.capacity()) {
+            const auto next = std::max<size_t>(1, 2*rows.size());
             if (!fits(next*sizeof(SpellPoint))) {cacheable = false; return;}
-            local.reserve(next);
+            rows.reserve(next);
         }
-        local.push_back(p);
+        rows.push_back(p);
     }
     bool reachable(const Slot& slot) const {
         // A second-only jewel slot is reachable with the first slot temporarily
@@ -263,7 +298,19 @@ class Traversal {
         auto hit = cache.find(mods);
         if (hit != cache.end()) {
             ++out.hits;
-            for (const auto& p : hit->second) { if (interrupted()) return; publish(p); }
+            for (const auto& p : hit->second.legacy) {
+                if (interrupted()) return;
+                publish(point(p,mods[8]),-1);
+            }
+            for (const auto& p : hit->second.cheap) {
+                const auto row = point(p,mods[8]);
+                for (int axis : {cast_cost,reserve_sp}) if (cfg.secondary[axis]) {
+                    if (interrupted()) return;
+                    publish(row,axis);
+                }
+            }
+            if (hit->second.fastest && !interrupted())
+                publish(point(*hit->second.fastest,mods[8]),purchase_gold);
             return;
         }
         ++out.misses;
@@ -272,7 +319,10 @@ class Traversal {
             ctx = dfo_firmament::project(ctx, cfg.firmament, cfg.projection);
         ctx.available_sp=mods[8];
         cacheable = true;
-        local.clear();
+        local.legacy.clear();
+        local.cheap.clear();
+        local.fastest.reset();
+        const bool keep_cheap = cfg.secondary[cast_cost] || cfg.secondary[reserve_sp];
         const auto n = cfg.per_state ? std::min(out.product, cfg.per_state) : out.product;
         if (n < out.product) out.sampled = true;
         const int high = cfg.axes[3].back(), bonus = cfg.axes[5].back();
@@ -310,11 +360,22 @@ class Traversal {
             } else loss=uint64_t(dfo_spell::evaluate(ctx,recipe).health_loss_sum);
             const int rate_200 = std::clamp(200+ctx.speed-50+2*ctx.cast_speed_pct,100,400);
             SpellPoint p{r,loss,uint64_t(dfo_spell::roll_pairs(recipe))*10000,price.cost,rate_200};
-            publish(p);
+            const auto row = point(p,mods[8]);
+            publish(row,-1);
+            for (int axis = 0; axis < 3 && !out.end; ++axis)
+                if (cfg.secondary[axis]) publish(row,axis);
             if (out.end) return;
-            remember(p);
+            remember(p,local.legacy,false);
+            if (keep_cheap) remember(p,local.cheap,true);
+            // All recipes in a loadout have the same gold cost. Preserve the
+            // DPS tie winner even when a different recipe leads on efficiency.
+            if (cfg.secondary[purchase_gold] && (!local.fastest ||
+                    order(p,*local.fastest,true)>0 ||
+                    (order(p,*local.fastest,true)==0 && p.recipe<local.fastest->recipe)))
+                local.fastest = p;
         }
-        const auto bytes = sizeof(Mods)+sizeof(std::vector<SpellPoint>)+80+local.size()*sizeof(SpellPoint);
+        const auto bytes = sizeof(Mods)+sizeof(SpellCache)+80
+                         +(local.legacy.size()+local.cheap.size())*sizeof(SpellPoint);
         if (cacheable && fits(bytes) && cache_bytes+bytes < cfg.memory_bytes/3) {
             cache.emplace(mods, local);
             cache_bytes += bytes;
