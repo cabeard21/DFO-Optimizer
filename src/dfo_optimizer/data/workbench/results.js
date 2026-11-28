@@ -66,9 +66,27 @@ function foldFacts(label,values){
   const box=el("details");box.append(el("summary",label),facts(Object.fromEntries(
     Object.entries(values).filter(([,v])=>v!==undefined))));return box;
 }
-function candidateDetails(row) {
+function itemNames(rows,catalog) {
+  const names=new Map();
+  for(const row of rows){
+    if(!Array.isArray(row.items))continue;
+    for(const copy of row.items){
+      if(typeof copy?.instance_id!=="string"||!copy.item)continue;
+      const {name,templateIndex}=copy.item;
+      const templateName=Number.isInteger(templateIndex)?catalog?.item_template_names?.[templateIndex]:null;
+      names.set(copy.instance_id,(typeof name==="string"&&name)||templateName||"Unnamed item");
+    }
+  }
+  return names;
+}
+function candidateDetails(row,catalog) {
   const details=[];
-  if(row.loadout)details.push(table(["Equipment slot","Physical copy"],Object.entries(row.loadout).map(([k,v])=>[k,v??"Empty"])));
+  if(row.loadout){
+    const names=itemNames([row],catalog);
+    details.push(table(["Equipment slot","Item"],Object.entries(row.loadout).map(([slot,id])=>[
+      slot,names.get(id)??id??"Empty"
+    ])));
+  }
   if(row.class_doc)details.push(facts(row.class_doc.attributes),disclosure("Game class",row.class_doc));
   if(row.actions?.length)details.push(el("h3","Next action"),el("p",note(row.actions[0])),
     disclosure("Training and decisions ("+row.actions.length+")",row.actions));
@@ -208,15 +226,17 @@ export function resultsPane(session,handlers){
       button.setAttribute("aria-pressed",String(i===start+k));
       return [button,...axes.slice(0,3).map(a=>metrics(r)[a])];
     })));
-    children.push(el("h3","Selected option","gap"),facts(metrics(row)),...candidateDetails(row),disclosure("Complete selected option",row));
+    children.push(el("h3","Selected option","gap"),facts(metrics(row)),...candidateDetails(row,handlers.catalog),
+      disclosure("Complete selected option",row));
     if(result.kind==="lifecycle"){
       children.push(...buildDetails(result,row,handlers.catalog));
       if(!usePreview&&row.validated&&buildFamily(result,row,handlers.catalog))
         children.push(action("Export game class",()=>handlers.exportFamily(row.family)));
     }
     if(result.marginals&&Object.keys(result.marginals).length){
+      const names=itemNames(rows,handlers.catalog);
       children.push(el("h3","Value of each item","gap"),table(["Excluded item","DPS difference","Damage/SP difference","Search status"],
-        Object.entries(result.marginals).map(([item,m])=>[item,m.delta_best_dps,m.delta_best_damage_per_sp,m.status])),
+        Object.entries(result.marginals).map(([item,m])=>[names.get(item)??item,m.delta_best_dps,m.delta_best_damage_per_sp,m.status])),
         disclosure("Reoptimized upgrade deltas",result.marginals));
     }
     if(row.class_doc&&job.result&&!usePreview)children.push(action("Export game class",()=>handlers.exportClass(i)));
@@ -297,7 +317,7 @@ export function comparePane(archives,state,refresh,meta){
   children.push(el("h3","Selected option","gap"),table(["Metric","First option","Selected","Difference"],
     axes.filter(a=>Number.isFinite(metrics(first)[a])&&Number.isFinite(metrics(current)[a])).map(a=>{
       const baseline=metrics(first)[a],picked=metrics(current)[a];return [pretty(a),baseline,picked,picked-baseline];
-    })),...candidateDetails(current),disclosure("Complete selected option",current));
+    })),...candidateDetails(current,meta.catalog),disclosure("Complete selected option",current));
   const saved=i<firstCount?left:right;
   if(saved.result.kind==="lifecycle"&&saved.ruleset_hash===meta.ruleset_hash&&buildFamily(saved.result,current,meta.catalog)){
     children.push(...buildDetails(saved.result,current,meta.catalog),

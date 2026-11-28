@@ -129,12 +129,14 @@ def metadata():
     from .equipment import equipment_catalog
     rules = load_ruleset()
     baselines = baseline_catalog(rules)["baselines"]
-    slots = {key:value for key,value in equipment_catalog()["slots"].items() if 0 <= value <= 26}
+    equipment = equipment_catalog()
+    slots = {key:value for key,value in equipment["slots"].items() if 0 <= value <= 26}
     return {"ruleset_hash": rules["content_hash"], "source_sha":rules["source_sha"], "mode":rules["mode"],
             "engine":rules["engine_version"], "actions":list(ACTIONS),
             "examples":sorted(p.stem for p in shared_data("examples").glob("*.json")),
             "discovery_presets":preset_catalog(), "modes":MODES,
             "catalog":{"slots":slots,**{k:rules[k] for k in ("races","skills","traits","limits")},
+                       "item_template_names":{key:template["name"] for key,template in equipment["templates"].items()},
                        "objective_definitions":OBJECTIVES,
                        "caster_races":{r["id"]:r["race_id"] for r in baselines
                                        if r["id"] in ("m1-breton-caster","comparison-high-elf-caster")},

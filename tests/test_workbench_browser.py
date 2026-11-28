@@ -313,6 +313,39 @@ def test_gear_modes_match_the_service(desktop,operation,example,observations):
     result = download(page,"Export result")
     assert result["result_hash"] == expected["result_hash"]
     record(observations,page,example,result)
+    if example == "gear-owned":
+        gear_table = page.get_by_role("table").filter(has=page.get_by_role("columnheader", name="Equipment slot"))
+        expect(gear_table.get_by_role("cell", name="Ring", exact=True).first).to_be_visible()
+        expect(gear_table.get_by_text("worn-focus", exact=True)).to_have_count(0)
+
+
+def test_gear_recommendations_show_item_names(desktop):
+    from playwright.sync_api import expect
+    from dfo_optimizer.character import import_character
+
+    page, url = desktop
+    fixture = Path(__file__).parent / "fixtures/character/export.zip"
+    character = import_character(fixture, slot=0)
+    request = page.request.get(url + "/api/examples/gear-auto-from-save").json()
+    page.get_by_role("link", name="Gear & Loadouts").click()
+    upload(page, "Open request", json_file("gear-from-save.json", {**request, "character": character, "marginals": True}))
+    page.get_by_role("button", name="Run gear search").click()
+    archive = download(page, "Export archive")
+    option = archive["result"]["candidates"][0]
+    assert "uid:0000000000000002" in option["loadout"].values()
+    gear_table = page.get_by_role("table").filter(has=page.get_by_role("columnheader", name="Equipment slot"))
+    expect(gear_table.get_by_role("cell", name="Ring of Practice", exact=True)).to_be_visible()
+    expect(gear_table.get_by_role("cell", name="Empty", exact=True).first).to_be_visible()
+    expect(gear_table.get_by_text(re.compile(r"uid:|save:pack:"))).to_have_count(0)
+    marginal_table = page.get_by_role("table").filter(has=page.get_by_role("columnheader", name="Excluded item"))
+    expect(marginal_table.get_by_role("cell", name="Ring of Practice", exact=True)).to_be_visible()
+
+    page.get_by_role("button", name="Open library").click()
+    upload(page, "Open archive", json_file("named-gear.json", archive))
+    expect(page.get_by_text("named-gear.json", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Close dialog").click()
+    page.get_by_role("link", name="Compare Builds").click()
+    expect(gear_table.get_by_role("cell", name="Ring of Practice", exact=True)).to_be_visible()
 
 
 def test_progression_replay_and_game_export_import(desktop):
