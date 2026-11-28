@@ -2,8 +2,6 @@
 from copy import deepcopy
 from importlib import import_module
 
-from .character_files import MAX_SAVE_BYTES, read_json
-from .project_data import shared_data
 from .ruleset import coverage, load_ruleset
 
 
@@ -44,7 +42,10 @@ def search_token(action, request):
             action == "build compare" and isinstance(request.get("plans"), list) and any(
                 isinstance(p, dict) and p.get("kind") == "beginner_recommendation" for p in request["plans"])):
         return module("beginner").CancelToken()
-    if action.split()[0] in ("gear","spellbook") and "encounter" in request:
+    if action.startswith("gear "):
+        from .gear import cancel_token_factory
+        return cancel_token_factory(request)()
+    if action.startswith("spellbook ") and "encounter" in request:
         return module("_lifecycle").CancelToken()
     return module(SEARCH[action][2]).CancelToken() if action in SEARCH else None
 
@@ -93,49 +94,24 @@ def inline_only(value):
             stack.extend(node)
 
 
-def read_example(name):
-    if name.startswith("discovery-"):
-        from .discovery_presets import discovery_preset, preset_catalog
-        key = name.removeprefix("discovery-")
-        if key not in {row["id"] for row in preset_catalog()}:
-            raise KeyError("Unknown discovery preset")
-        value = discovery_preset(key)
-        inline_only(value)
-        return value
-    directory = shared_data("examples")
-    examples = {p.stem: p for p in directory.glob("*.json")}
-    if name not in examples:
-        raise KeyError("Unknown packaged example")
-    with examples[name].open("rb") as stream:
-        value = read_json(stream, MAX_SAVE_BYTES, "packaged example")
-    # Only shipped examples enter the CLI's relative-file resolution. Their
-    # references are expanded before the browser receives an editable request.
-    if name.startswith("build-"):
-        from .lifecycle import _freeze
-        value = _freeze(value, load_ruleset(), directory, name.startswith("build-replan"))
-    elif name.startswith("progression-") and "character_file" in value.get("start", {}):
-        from .character import import_character
-        start = value["start"].copy()
-        start["character"] = import_character(directory / start.pop("character_file"), slot=start.pop("slot", None))
-        value = {**value, "start":start}
-    inline_only(value)
-    return value
-
-
 def metadata():
     from .build_baselines import baseline_catalog, resolve_family_baseline
-    from .discovery_presets import preset_catalog
+    from .gear_melee_targets import melee_target_catalog
     from .lifecycle_objectives import OBJECTIVES
     from .equipment import equipment_catalog
+    from .gear_tradeoffs import definitions
     rules = load_ruleset()
     baselines = baseline_catalog(rules)["baselines"]
-    slots = {key:value for key,value in equipment_catalog()["slots"].items() if 0 <= value <= 26}
+    equipment = equipment_catalog()
+    slots = {key:value for key,value in equipment["slots"].items() if 0 <= value <= 26}
     return {"ruleset_hash": rules["content_hash"], "source_sha":rules["source_sha"], "mode":rules["mode"],
             "engine":rules["engine_version"], "actions":list(ACTIONS),
-            "examples":sorted(p.stem for p in shared_data("examples").glob("*.json")),
-            "discovery_presets":preset_catalog(), "modes":MODES,
+            "modes":MODES,
             "catalog":{"slots":slots,**{k:rules[k] for k in ("races","skills","traits","limits")},
+                       "item_template_names":{key:template["name"] for key,template in equipment["templates"].items()},
                        "objective_definitions":OBJECTIVES,
+                       "gear_tradeoff_metrics":{"direct":definitions(), "encounter":definitions(sustained=True)},
+                       "gear_melee_targets":melee_target_catalog(),
                        "caster_races":{r["id"]:r["race_id"] for r in baselines
                                        if r["id"] in ("m1-breton-caster","comparison-high-elf-caster")},
                        "caster_classes":{key:resolve_family_baseline(key,rules)["class"] for key in

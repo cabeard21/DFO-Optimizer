@@ -9,6 +9,7 @@ from . import equipment
 from .gear_capacity import capacity
 from .gear_replay import PAIRS, replay
 from .gear_request import mapping, prepare_inventory
+from .gear_tradeoffs import is_sustained, publish, selected_metrics
 from .ruleset import _installed_combat_rules, validate_combat_ruleset
 from .spell_request import parse_spell_request
 
@@ -16,9 +17,9 @@ SPELL_FIELDS = {"schema_version", "ruleset_hash", "caster", "target", "spell", "
 GEAR_FIELDS = {"character", "live_observations", "mode", "inventory", "offers", "budget", "locks",
               "exclusions", "catalog", "catalog_templates", "catalog_access", "career", "available_containers",
               "bow_left_hand", "search", "marginals", "loadout", "capacity", "save_assumptions",
-              "firmament_projection"}
+              "firmament_projection", "start_full_sp"}
 SEARCH_FIELDS = {"exact", "max_nodes", "wall_seconds", "memory_bytes", "max_spells_per_loadout",
-                 "workers", "objective", "top_k"}
+                 "workers", "objective", "top_k", "secondary_metrics"}
 
 
 def _hash(value):
@@ -81,9 +82,16 @@ def saved_effect_advisories(character):
             for label in sorted(names or {kind})]
 
 
-def _saved_inputs(character, caster, firmament):
+def _start_full_sp(request):
+    enabled = request.get("start_full_sp", False)
+    if type(enabled) is not bool:
+        raise ValueError("start_full_sp must be boolean")
+    return enabled and "current_sp" not in mapping(request.get("live_observations", {}), "live observations")
+
+
+def _saved_inputs(character, caster, firmament, *, start_full=False):
     current = caster.get("current_sp")
-    if current is not None:
+    if current is not None and not start_full:
         return caster, {"source": "explicit_current", "value": current}
     maximum = character["caster"].get("max_sp")
     resources = mapping(character["observations"].get("resources", {}), "saved resources")
@@ -97,7 +105,7 @@ def _saved_inputs(character, caster, firmament):
     elif maximum is None and type(saved) in (int, float) and 0 <= saved <= 2**30 and int(saved) == saved:
         maximum = int(saved)
     if maximum is None:
-        return caster, None
+        return caster, {"source": "explicit_current", "value": current} if current is not None else None
     return {**caster, "current_sp": maximum, "max_sp": maximum}, {"source": source, "value": maximum}
 
 
@@ -105,6 +113,7 @@ def _normalize(request, rules):
     mapping(request, "gear request")
     if set(request)-GEAR_FIELDS-SPELL_FIELDS:
         raise ValueError("unknown gear request fields: " + ", ".join(sorted(set(request)-GEAR_FIELDS-SPELL_FIELDS)))
+    start_full = _start_full_sp(request)
     from .character import apply_request_observations, normalize_character
     request = apply_request_observations(deepcopy(dict(request)))
     spell = {k: request[k] for k in SPELL_FIELDS if k in request}
@@ -135,10 +144,10 @@ def _normalize(request, rules):
         spell["caster"] = char["gear"].get("base_caster", {})
         if not spell["caster"]:
             blockers.append("unknown unequipped caster stats")
-        elif approximate or firmament is not None:
-            spell["caster"], sp_basis = _saved_inputs(char, spell["caster"], firmament)
-    elif approximate or "firmament_projection" in request:
-        raise ValueError("Save assumptions and tracked Firmament require an imported character")
+        elif approximate or firmament is not None or request.get("start_full_sp"):
+            spell["caster"], sp_basis = _saved_inputs(char, spell["caster"], firmament, start_full=start_full)
+    elif approximate or "firmament_projection" in request or request.get("start_full_sp"):
+        raise ValueError("Starting SP defaults, save assumptions, and tracked Firmament require an imported character")
     spec = parse_spell_request(spell, rules, auto="domain" in spell)
     if spec.caster.current_sp is None:
         blockers.append("unknown caster.current_sp")
@@ -177,23 +186,59 @@ def _packed(domain, extra_excluded=()):
     return copies, slots, tuple(budget.values())
 
 
-def _run(domain, spec, limits, token, removed=()):
+def _run(domain, spec, limits, token, removed=(), *, metrics=()):
     from . import _gear
     tic = perf_counter()
     packed = _packed(domain,removed)
     setup_seconds = perf_counter() - tic
     remaining = max(1e-12,limits["wall_seconds"]-setup_seconds) if limits["wall_seconds"] else 0
-    native = _gear.traverse(spec.native_context(), spec.domains, *packed,
+    options = {}
+    if metrics:
+        options["secondary_metrics"] = metrics
+        remaining -= min(remaining * .10, .10)
+        if "gear_gold" in metrics:
+            options["gold_index"] = tuple(dict(domain.budget)).index("gold")
+    native = _gear.traverse(spec.native_context(), spec.domains, *packed, **options,
                             **{**limits, "wall_seconds": remaining}, cancel=token,
                             capacity=astuple(domain.policy), empty_mask=domain.empty_mask,
                             **({"firmament": domain.firmament} if domain.firmament is not None else {}))
     if native["first_feasible_seconds"] is not None:
         native["first_feasible_native_seconds"] = native["first_feasible_seconds"]
         native["first_feasible_seconds"] += setup_seconds
-    validated = [replay(row, domain, spec,domain.policy,domain.empty_mask) for row in native.pop("results")]
+    cache = {}
+
+    def verify(row):
+        key = (row["slots"], row["recipe"])
+        if key not in cache:
+            if metrics and token is not None and token.cancelled():
+                native["termination"] = "cancelled"
+                return None
+            if metrics and limits["wall_seconds"] and perf_counter() - tic >= limits["wall_seconds"]:
+                if native["termination"] != "cancelled":
+                    native["termination"] = "time_limit"
+                return None
+            witness = replay(row, domain, spec, domain.policy, domain.empty_mask)
+            if metrics:
+                values = witness["metrics"]
+                values["remaining_sp"] = witness["effective"]["available_sp"] - values["cost_sp"]
+                if witness["total_cost"] is not None and domain.mode == "owned_plus_budget":
+                    values["gear_gold"] = witness["total_cost"].get("gold", 0)
+            cache[key] = witness
+            if metrics and "first_replayed_seconds" not in native:
+                native["first_replayed_seconds"] = perf_counter() - tic
+        witness = cache[key]
+        for metric in ("remaining_sp", "gear_gold"):
+            if metric in row and row[metric] != witness["metrics"][metric]:
+                raise RuntimeError(f"Native Gear {metric} differs from independent replay")
+        return witness
+
+    validated = [witness for row in native.pop("results") if (witness := verify(row)) is not None]
     validated.sort(key=lambda r: (-r["metrics"]["dps"], -(r["metrics"]["damage_per_sp"] or 0),
                                   tuple(r["spell"].values()), tuple(r["loadout"].values())))
-    return native, validated
+    groups = {metric: [witness for row in rows if (metric != "damage_per_sp" or row["cost_sp"])
+                       and (witness := verify(row)) is not None]
+              for metric, rows in native.pop("frontier_results", {}).items()}
+    return native, validated, groups
 
 
 def _marginals(domain, spec, limits, token, selected, work, deadline):
@@ -209,7 +254,7 @@ def _marginals(domain, spec, limits, token, selected, work, deadline):
         if (deadline is not None and seconds <= 0) or (limits["max_nodes"] and remaining_nodes <= 0):
             report[key] = {"status": "budget_exhausted"}
             continue
-        stats, choices = _run(domain, spec, {**limits, "max_nodes": remaining_nodes,
+        stats, choices, _ = _run(domain, spec, {**limits, "max_nodes": remaining_nodes,
                              "wall_seconds": seconds}, token, (key,))
         work["nodes"] += stats["nodes"]
         dps = max((r["metrics"]["dps"] for r in choices), default=None)
@@ -244,6 +289,9 @@ class GearService:
 
     def _query(self, raw, rules, token, fixed):
         if isinstance(raw, dict) and "encounter" in raw:
+            if is_sustained(raw):
+                from .gear_melee import optimize_melee
+                return optimize_melee(raw, ruleset=rules, cancel=token, fixed=fixed)
             from .loadout_encounter import single_checkpoint
             return single_checkpoint(raw, equipment_search=True, fixed=fixed, ruleset=rules, cancel=token)
         start = perf_counter()
@@ -252,6 +300,10 @@ class GearService:
             raise ValueError("Gear data differs from the pinned ruleset")
         request, spec, blockers, advisories, sp_basis, firmament = _normalize(raw, rules)
         limits = _limits(request)
+        metrics = selected_metrics(request)
+        if metrics and request.get("mode") == "owned_plus_budget":
+            budget = mapping(request.get("budget", {}), "budget")
+            request = {**request, "budget": {"gold": 0, **budget}}
         empty_locks = [name for name,key in mapping(request.get("locks",{}),"locks").items() if key is None]
         if fixed:
             from .gear_request import _source
@@ -267,7 +319,7 @@ class GearService:
             request = {**request, "locks": loaded}
         elif "loadout" in request:
             raise ValueError("use gear evaluate for a fixed loadout, or locks for optimization")
-        domain = prepare_inventory(request)
+        domain = prepare_inventory(request, require_attributed_quotes=bool(metrics))
         policy = capacity(request,domain)
         domain = replace(domain, policy=policy, empty_mask=sum(1<<domain.slots[name] for name in empty_locks),
                          firmament=firmament)
@@ -292,23 +344,32 @@ class GearService:
                                 "caster supplies the unequipped baseline",
                                 "gear purchase budget excludes Spell Maker acquisition and travel",
                                 "loadout records item anchors; occupancy includes both hands of a two-handed item"]}
-        if request.get("save_assumptions") or firmament is not None:
+        if request.get("save_assumptions") or firmament is not None or request.get("start_full_sp"):
             base.update(advisories=advisories, sp_basis=sp_basis)
         if firmament is not None:
             base["firmament_projection"] = request["firmament_projection"]
             base["resource_policy"] = "starting SP clipped to tracked Firmament capacity before and after a gear swap"
         elif policy.explicit < 0 and sp_basis and sp_basis["source"] != "explicit_current":
             base["resource_policy"] = "assumed full starting SP clipped to supported post-removal capacity"
+        if metrics:
+            base["proof_scope"] = (
+                "Each frontier pairs DPS with one secondary metric among supported loadouts "
+                "and affordable spells visited in the declared domain."
+            )
         if blockers:
+            if metrics:
+                _, base["tradeoffs"] = publish(dict.fromkeys(metrics, ()), ())
             return {**base, "candidates": [], "counters": {}, "termination": "unsupported",
                     "status": "unsupported", "exact": False, "marginals": {}}
         prepared_at = perf_counter()
         seconds = max(1e-12,limits["wall_seconds"]-(prepared_at-start)) if limits["wall_seconds"] else 0
-        stats, rows = _run(domain, spec, {**limits, "wall_seconds": seconds}, token)
+        stats, rows, groups = _run(domain, spec, {**limits, "wall_seconds": seconds}, token, metrics=metrics)
         if stats["first_feasible_seconds"] is not None:
             # Native first time is reported by the traversal. Preparation and replay
             # are included in the total service time separately.
             stats["first_feasible_seconds"] += prepared_at-start
+        if "first_replayed_seconds" in stats:
+            stats["first_replayed_seconds"] += prepared_at-start
         marginal_work = {"nodes": stats["nodes"]}
         deadline = start + limits["wall_seconds"] if limits["wall_seconds"] else None
         marginals = _marginals(domain, spec, limits, token, rows, marginal_work, deadline) if (
@@ -324,10 +385,15 @@ class GearService:
             termination = "cancelled"
             status = "cancelled"
         counters = {k:v for k,v in stats.items() if k != "termination"}
+        if metrics:
+            rows, base["tradeoffs"] = publish(groups, rows)
+        identity = {"input": base["input_hash"], "rules": rules["content_hash"],
+                    "status": status, "termination": termination, "candidates": rows, "marginals": marginals}
+        if metrics:
+            identity["tradeoffs"] = base["tradeoffs"]
         return {**base, "counters": counters, "status": status, "termination": termination,
                 "exact": exact, "validation": {"finalists_checked":len(rows)},
-                "result_hash": _hash({"input": base["input_hash"], "rules": rules["content_hash"],
-                                      "status":status,"termination":termination,"candidates":rows,"marginals":marginals}),
+                "result_hash": _hash(identity),
                 "candidates": rows, "marginals": marginals, "total_nodes": marginal_work["nodes"],
                 "elapsed_seconds": perf_counter()-start}
 
@@ -338,3 +404,14 @@ def optimize_gear(request, *, ruleset=None, cancel=None):
 
 def evaluate_gear(request, *, ruleset=None, cancel=None):
     return GearService().evaluate(request, ruleset=ruleset, cancel=cancel)
+
+
+def cancel_token_factory(request):
+    if is_sustained(request):
+        from .gear_melee import cancel_token
+        return cancel_token
+    if "encounter" in request:
+        from ._lifecycle import CancelToken
+    else:
+        from ._gear import CancelToken
+    return CancelToken

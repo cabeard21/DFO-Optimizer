@@ -1,8 +1,8 @@
 import {views,el,action,select,field,panel,disclosure,facts,table,pretty,replayAction} from "./view.js";
-import {editors,importedClass} from "./editor.js";
+import {editors,generatedMeleeTarget,importedClass,meleeCharacterLevel} from "./editor.js";
 import {beginnerInputs,recommendationPane} from "./beginner.js";
 import {discoveryEditor} from "./discovery-editor.js";
-import {resultsPane,comparePane} from "./results.js";
+import {resultsPane,comparePane,savedGearPane} from "./results.js";
 import {parseDocument,retainNumbers,stringifyDocument} from "./exact-json.js";
 import {createFirmamentWorkspace,gearFirmamentInputs} from "./firmament.js";
 
@@ -25,10 +25,11 @@ function download(label,value){
   const a=el("a");a.href=url;a.download=label;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function exportRequest(s){
-  if(s.source?.example)return location.assign("/api/examples/"+encodeURIComponent(s.source.example)+"?download=1");
+  const request=admittedDraft(s);
+  if(request!==s.request){download("dfo-request.json",request);return;}
   if(s.source?.upload)return location.assign("/api/uploads/"+encodeURIComponent(s.source.upload));
   if(s.source?.library_request)return location.assign("/api/library/export?request=1&id="+encodeURIComponent(s.source.library_request));
-  download("dfo-request.json",s.request);
+  download("dfo-request.json",request);
 }
 function dialog(title,children){
   byId("dialog-title").textContent=title;byId("dialog-content").replaceChildren(...children);
@@ -36,36 +37,34 @@ function dialog(title,children){
 }
 byId("close").addEventListener("click",()=>byId("drawer").close());
 function getSession(key){
-  if(!sessions.has(key))sessions.set(key,{operation:null,example:null,request:null,job:null,index:0,changed:false,load:0,
+  if(!sessions.has(key))sessions.set(key,{operation:null,requestLabel:null,request:null,job:null,index:0,changed:false,
     mode:["beginner","discovery"].includes(key)?"request":library?.preferences?.mode??"request"});
   return sessions.get(key);
 }
-async function loadExample(s,operation,example){
-  const ticket=++s.load;
-  s.loading=true;
-  try{
-    const request=await api("examples/"+encodeURIComponent(example));
-    if(s.load!==ticket)return;
-    Object.assign(s,{operation,example,request,source:{example},changed:Boolean(s.job),
-      discoveryBudget:example.startsWith("discovery-")?{nodes:request.search.max_nodes,panel:request.class_search.top_k}:null});
-    if(s===session()){status("Loaded "+example+".");render();}
-  }finally{
-    if(s.load===ticket)s.loading=false;
-  }
+function selectOperation(s,operation){
+  const request=view==="gear"?{
+    ...(s.request?.character?{character:s.request.character,start_full_sp:true,
+      ...(operation==="Ordinary melee encounter"?{}:{save_assumptions:true})}:{}),
+    mode:{"Budget upgrades":"owned_plus_budget","Available catalog":"available_catalog",
+      "Theoretical BIS":"theoretical_bis"}[operation]??"owned_only",
+    ...(operation==="Budget upgrades"?{budget:{gold:0},offers:[]}:{}),
+    ...(operation==="Ordinary melee encounter"?{encounter:{scenario:{},seeds:[]},spellbook:{mode:"auto_spellbook"},
+      search:{secondary_metrics:["survival_rate","damage_per_sp"]}}:{})
+  }:{};
+  Object.assign(s,{operation,request,source:null,requestLabel:null,changed:Boolean(s.job),purchaseDraft:{},
+    discoveryBudget:null,targetPending:null});
 }
-function currentAction(s){return views[view].operations[s.operation][0];}
-function examplesFor(actionName,defaultName){
-  let names=meta.examples.filter(name=>{
-    if(actionName==="class optimize")return name==="max-intelligence";
-    if(actionName.startsWith("gear "))return name===defaultName||(defaultName==="gear-owned"&&/^gear-(auto|fixed)-from-save$/.test(name));
-    if(actionName.startsWith("build "))return actionName==="build replan"?name.startsWith("build-replan"):
-      name.startsWith("build-")&&!name.startsWith("build-replan");
-    if(actionName==="spell curve")return name==="spell-scaling";
-    if(actionName.startsWith("spell "))return name.startsWith(actionName==="spell evaluate"?"spell-fixed":"spell-auto");
-    if(actionName.startsWith("spellbook "))return name===defaultName;
-    return name.startsWith(actionName.split(" ")[0]+"-");
-  });
-  return names.includes(defaultName)?names:[defaultName,...names];
+function currentAction(s){return views[view].operations[s.operation];}
+function gearOperation(request){
+  if(Array.isArray(request.encounter?.seeds))return "Ordinary melee encounter";
+  return {owned_only:"Best owned",owned_plus_budget:"Budget upgrades",available_catalog:"Available catalog",
+    theoretical_bis:"Theoretical BIS"}[request.mode??"owned_only"];
+}
+function admittedDraft(s){
+  const request=s.request;
+  if(currentAction(s)!=="gear optimize"||request.encounter||request.mode!=="owned_plus_budget"||
+    request.search?.secondary_metrics!==undefined||s.source?.library_request)return request;
+  return retainNumbers(request,{...request,search:{...request.search,secondary_metrics:["damage_per_sp"]}});
 }
 function filePicker(label,accept,fn){
   const button=action(label,()=>input.click());
@@ -81,7 +80,7 @@ async function readUpload(kind,file,query=""){
 async function saveJob(s){
   const job=s.job;
   if(!job.result)throw Error("Wait for a completed search.");
-  const label=(job.example||job.action)+" · "+(job.result.result_hash||job.id).slice(0,8);
+  const label=(job.requestLabel||job.action)+" · "+(job.result.result_hash||job.id).slice(0,8);
   library=await post("library/item",{job_id:job.id,label,preferences:{mode:s.mode}});
   status("Saved "+label+".");
 }
@@ -94,9 +93,16 @@ function offerSnapshot(s,snapshot){
     const id=snapshot.name||snapshot.character_id||"Imported character";
     return {...req,families:[{id,start:{type:"current_character",character:snapshot}}]};
   }
+  if(operation.startsWith("gear ")&&Array.isArray(req.encounter?.seeds)){
+    const {character,live_observations,spellbook,locks,exclusions,encounter,...rest}=req;
+    const generated=generatedMeleeTarget(encounter);
+    const refreshed=generated&&generated.level!==meleeCharacterLevel({character:snapshot})?
+      {scenario:{},seeds:[]}:encounter;
+    return {...rest,character:snapshot,encounter:refreshed,start_full_sp:true,spellbook:{mode:"auto_spellbook"}};
+  }
   if(operation.startsWith("gear ")&&!req.encounter){
     const {caster,career,inventory,character,character_file,live_observations,firmament_projection,...rest}=req;
-    return {...rest,character:snapshot,save_assumptions:true};
+    return {...rest,character:snapshot,save_assumptions:true,start_full_sp:true};
   }
   if(/^(gear|spell|spellbook) /.test(operation)){
     const {caster,career,inventory,character,character_file,...rest}=req;
@@ -161,15 +167,14 @@ function inspectSaved(item){
   if(item.request&&item.action&&item.action!=="firmament optimize"){
     children.push(action("Open frozen request",guarded(async()=>{
       const isDiscovery=item.request?.class_search?.profile==="spellcaster_discovery_v1";
-      const match=Object.entries(views).find(([key,v])=>(key!=="discovery"||isDiscovery)&&Object.values(v.operations||{}).some(([op])=>op===item.action));
+      const match=Object.entries(views).find(([key,v])=>(key!=="discovery"||isDiscovery)&&Object.values(v.operations||{}).includes(item.action));
       if(!match)throw Error("No editor for this operation.");
       const [key,config]=match,s=getSession(key);
-      const gearMode={owned_only:"Best owned",owned_plus_budget:"Budget upgrades",available_catalog:"Available catalog",
-        theoretical_bis:"Theoretical BIS"}[item.request.mode];
-      const operation=key==="gear"&&gearMode?gearMode:Object.keys(config.operations).find(name=>config.operations[name][0]===item.action);
+      const operation=(key==="gear"?gearOperation(item.request):null)??
+        Object.keys(config.operations).find(name=>config.operations[name]===item.action);
       if(s.submitting)throw Error("Finish or cancel the current search before opening another request.");
-      s.load++; Object.assign(s,{operation,request:item.request,source:{library_request:item.id},discoveryBudget:null,
-        example:item.label,job:null,comparisonJob:null,index:0,changed:false});
+      Object.assign(s,{operation,request:item.request,source:{library_request:item.id},discoveryBudget:null,purchaseDraft:{},
+        requestLabel:item.label,job:null,comparisonJob:null,index:0,changed:false});
       byId("drawer").close();location.hash=key;await navigate();
     })));
   }
@@ -177,6 +182,10 @@ function inspectSaved(item){
     const file=(family,checklist)=>location.assign("/api/library/export?"+new URLSearchParams(
       {id:item.id,family,...(checklist?{checklist:"1"}:{})}));
     children.push(recommendationPane(item.result,{exportFamily:key=>file(key,false),exportChecklist:key=>file(key,true)}));
+  }
+  if(item.action?.startsWith("gear ")&&item.result){
+    const tradeoff=savedGearPane(item,meta.catalog);
+    if(tradeoff)children.push(tradeoff);
   }
   const savedReplay=replayAction(item.result);
   if(savedReplay)children.push(action("Verify saved result",guarded(async()=>{
@@ -203,16 +212,22 @@ async function runAndWait(operation,source){
 }
 async function submit(s){
   if(s.submitting||s.comparing||s.job&&!done(s.job))return;
-  if(s.loading)throw Error("Wait for the selected example to load.");
   if(!s.request)throw Error("Load a request first.");
+  if(s.targetPending)throw Error("Wait for the selected target NPC to load.");
+  if(view==="discovery"&&!s.request.class_search)throw Error("Open a discovery request with a class search.");
+  if(Array.isArray(s.request.encounter?.seeds)&&currentAction(s)==="gear optimize"){
+    if(!s.request.character)throw Error("Import a character for the melee encounter.");
+    if(!s.request.encounter.seeds.length||!Object.keys(s.request.encounter.scenario??{}).length)
+      throw Error("Choose a target NPC or open a custom encounter request.");
+  }
   const controls=[...byId("content").querySelectorAll("input,textarea,select")];
   if(controls.some(node=>!node.reportValidity()))return;
-  s.submitting=true;s.changed=false;s.index=0;s.selectedBuild=null;s.comparisonJob=null;
-  const frozen=s.request,name=currentAction(s),example=s.example;
+  s.submitting=true;s.changed=false;s.index=0;s.tradeoffAxis=null;s.selectedBuild=null;s.comparisonJob=null;
+  const frozen=admittedDraft(s),name=currentAction(s),requestLabel=s.requestLabel;
   try{
-    const input=s.source?{source:s.source}:{request:frozen};
+    const input=s.source&&frozen===s.request?{source:s.source}:{request:frozen};
     const job=await post("jobs",{action:name,...input,mode:s.mode,ruleset_hash:meta.ruleset_hash});
-    await waitForJob(job,next=>{s.job={...next,example};if(s===session())drawResults();});
+    await waitForJob(job,next=>{s.job={...next,requestLabel};if(s===session())drawResults();});
     if(s===session())status(s.job.error||pretty(s.job.state),Boolean(s.job.error));
   }finally{s.submitting=false;if(s===session())drawResults();}
 }
@@ -234,7 +249,7 @@ function drawResults(){
   area.dataset.state=job?.state??"";
   if(view==="beginner"&&!job){area.replaceChildren();return;}
   area.replaceChildren(resultsPane(s,{
-    refresh:drawResults,cancel:guarded(async()=>{s.job={...await post("jobs/"+job.id+"/cancel",{}),example:job.example};drawResults();}),
+    refresh:drawResults,cancel:guarded(async()=>{s.job={...await post("jobs/"+job.id+"/cancel",{}),requestLabel:job.requestLabel};drawResults();}),
     catalog:meta.catalog, save:guarded(()=>saveJob(s)),exportClass:i=>link("?index="+i),
     exportFamily:(name,preview=false)=>link("?"+new URLSearchParams({family:name,...(preview?{preview:"1"}:{})})),
     exportChecklist:(name,preview=false)=>link("?"+new URLSearchParams({family:name,checklist:"1",...(preview?{preview:"1"}:{})})),exportResult:()=>link(""),exportArchive:()=>link("?archive=1"),
@@ -247,19 +262,41 @@ function drawResults(){
   }));
 }
 function searchEditor(s){
-  const config=views[view],chosen=config.operations[s.operation],stage=el("div"),advanced=el("textarea",null,"mono");
+  const config=views[view],stage=el("div"),advanced=el("textarea",null,"mono");
   const scope=el("div",null,"scenario-band");
-  const operation=select(Object.keys(config.operations).map(k=>[k,k]),s.operation,guarded(v=>loadExample(s,v,config.operations[v][1])));
+  const operation=select(Object.keys(config.operations).map(k=>[k,k]),s.operation,v=>{
+    selectOperation(s,v);status("");render();
+  });
   const discovery=view==="discovery";
-  const presets=new Map(meta.discovery_presets.map(p=>["discovery-"+p.id,p]));
-  const examples=discovery?[...presets.keys()]:examplesFor(chosen[0],chosen[1]);
-  if(!examples.includes(s.example))examples.unshift(s.example);
-  const chooseExample=select(examples.map(v=>[v,presets.get(v)?.label||v]),s.example,guarded(v=>loadExample(s,s.operation,v)));
+  const chooseTarget=guarded(async id=>{
+    const {character,encounter:previous}=s.request;
+    const query=new URLSearchParams({npc:id,level:meleeCharacterLevel(s.request)});
+    const ticket=Symbol();
+    s.targetPending=ticket;
+    try{
+      const encounter=await api("gear/melee-target?"+query);
+      if(s.targetPending!==ticket||s.request.character!==character||s.request.encounter!==previous)return;
+      s.request=retainNumbers(s.request,{...s.request,encounter});
+      s.source=null;s.changed=Boolean(s.job);
+      if(s===session()){
+        status("Selected "+encounter.scenario.enemies[0].id+".");
+        render();
+        byId("gear-melee-target")?.focus();
+      }
+    }catch(error){
+      if(s.targetPending!==ticket||s!==session())return;
+      render();
+      throw error;
+    }finally{
+      if(s.targetPending===ticket)s.targetPending=null;
+    }
+  });
   function update(next,initial=false){
     s.request=retainNumbers(s.request,next);if(!initial)s.source=null;s.changed=Boolean(s.job);
     advanced.value=stringifyDocument(next,2);advanced.setCustomValidity("");
     const opened=new Set([...stage.querySelectorAll("details[open] > summary")].map(n=>n.textContent));
-    stage.replaceChildren(...(discovery?discoveryEditor(next,meta.catalog,update,s.discoveryBudget):editors(view,next,meta.catalog,update)));
+    stage.replaceChildren(...(discovery?discoveryEditor(next,meta.catalog,update,s.discoveryBudget):
+      editors(view,next,meta.catalog,update,s.purchaseDraft??={},chooseTarget)));
     if(view==="gear"&&!next.encounter)stage.append(gearFirmamentInputs(next,firmament.list(),firmament.catalog(),
       meta.ruleset_hash,s.firmamentId,
       guarded(async id=>{
@@ -268,9 +305,10 @@ function searchEditor(s){
       }), update));
     const tags=view==="creator"?["Difficulty "+(next.difficulty_points??-12),
       "HP "+(next.hp_values??[30]).join(" / "),"Magery "+(next.magicka_multiplier===null?"unlocked":(next.magicka_multiplier??3)+"× INT")]:
-      [next.mode, next.scenario?.id||next.target?.id, next.budget?.gold!=null?next.budget.gold+" gold":null,
+      [next.mode, next.encounter?.scenario?.enemies?.[0]?.id||next.encounter?.scenario?.id||next.scenario?.id||next.target?.id,
+       next.budget?.gold!=null?next.budget.gold+" gold":null,
        next.checkpoints?next.checkpoints.length+" checkpoints":null,
-       next.seeds?next.seeds.length+" paired seeds":null].filter(Boolean);
+       (next.encounter?.seeds??next.seeds)?.length?(next.encounter?.seeds??next.seeds).length+" paired seeds":null].filter(Boolean);
     scope.replaceChildren(el("strong",view==="creator"?"Class constraints":"Scenario"),...tags.map(t=>el("span",pretty(String(t)))));
     scope.hidden=!tags.length;
     for(const d of stage.querySelectorAll("details"))if(opened.has(d.firstChild.textContent))d.open=true;
@@ -288,7 +326,11 @@ function searchEditor(s){
   const inputs=el("div",null,"actions");
   inputs.append(filePicker("Open request",".json",async file=>{
     const {value,upload_id}=await readUpload("request",file);
-    s.load++;s.loading=false;s.example=file.name;s.discoveryBudget=null;update(value);s.source={upload:upload_id};render();
+    s.requestLabel=file.name;s.purchaseDraft={};
+    if(view==="gear")s.operation=gearOperation(value)??s.operation;
+    s.discoveryBudget=discovery&&value.class_search&&value.search?.max_nodes?
+      {nodes:value.search.max_nodes,panel:value.class_search.top_k??8}:null;
+    update(value);s.source={upload:upload_id};status("Opened "+file.name+".");render();
   }),
     action("Export request",()=>exportRequest(s)));
   if(view==="creator")inputs.append(filePicker("Import game class",".json",async file=>{
@@ -318,7 +360,7 @@ function searchEditor(s){
   const mode=select(Object.keys(meta.modes).map(k=>[k,k==="request"?"Use request limits":pretty(k)]),s.mode,v=>{
     s.mode=v;if(s.job){s.changed=true;drawResults();}
   });
-  return panel("Search inputs",[...(discovery?[]:[field("Operation",operation)]),field(discovery?"Scenario preset":"Example",chooseExample),scope,stage,raw,
+  return panel("Search inputs",[...(discovery?[]:[field("Operation",operation)]),scope,stage,raw,
     ...(discovery?[]:[field("Search limits",mode)]),run,inputs]);
 }
 function render(){
@@ -359,6 +401,7 @@ function noteOf(value){return typeof value==="string"?value:value==null?"—":JS
 async function navigate(){
   const key=location.hash.slice(1);view=Object.hasOwn(views,key)?key:"beginner";const s=getSession(view);
   if(view==="beginner"&&!s.request)Object.assign(s,{request:{schema_version:2,thoroughness:"standard"},operation:"Recommend My First Spellcaster",mode:"request"});
+  if(views[view].operations&&!s.request)selectOperation(s,Object.keys(views[view].operations)[0]);
   render();
   if(["gear","firmament"].includes(view)){
     const requested=view;
@@ -366,9 +409,7 @@ async function navigate(){
     if(requested!==view)return;
     render();
   }
-  if(views[view].operations&&!s.request){
-    const [name,[,example]]=Object.entries(views[view].operations)[0];await loadExample(s,name,example);
-  }else status("");
+  status("");
 }
 async function start(){
   [meta,library]=await Promise.all([api("meta"),api("library")]);

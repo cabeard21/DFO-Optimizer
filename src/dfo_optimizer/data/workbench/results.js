@@ -1,5 +1,6 @@
 import {action,disclosure,el,facts,field,format,graph,metrics,nameOf,panel,pretty,replayAction,resultRows,select,table} from "./view.js";
 import {recommendationPane} from "./beginner.js";
+import {gearSpellLabels,gearTradeoff} from "./gear-tradeoff.js";
 import {retainNumbers,stringifyDocument} from "./exact-json.js";
 
 function note(value) {
@@ -66,9 +67,42 @@ function foldFacts(label,values){
   const box=el("details");box.append(el("summary",label),facts(Object.fromEntries(
     Object.entries(values).filter(([,v])=>v!==undefined))));return box;
 }
-function candidateDetails(row) {
+function itemNames(rows,catalog) {
+  const names=new Map();
+  for(const row of rows){
+    if(!Array.isArray(row.items))continue;
+    for(const copy of row.items){
+      if(typeof copy?.instance_id!=="string"||!copy.item)continue;
+      const {name,templateIndex}=copy.item;
+      const templateName=Number.isInteger(templateIndex)?catalog?.item_template_names?.[templateIndex]:null;
+      names.set(copy.instance_id,(typeof name==="string"&&name)||templateName||"Unnamed item");
+    }
+  }
+  return names;
+}
+function candidateDetails(row,catalog,spellLabel) {
   const details=[];
-  if(row.loadout)details.push(table(["Equipment slot","Physical copy"],Object.entries(row.loadout).map(([k,v])=>[k,v??"Empty"])));
+  const recommendation=spellLabel?.(row);
+  if(recommendation){
+    const priority=row.casting_policy?.length>1;
+    details.push(el("h3",priority?"Casting priority":"Spell to use","gap"),el("p",recommendation));
+    if(priority)details.push(el("p","Cast the first spell in this order that you can use.","note"));
+    if(row.spell){
+      const {base_low,base_high,plus_low,plus_high,per_level}=row.spell;
+      details.push(facts({
+        "Base magnitude":base_low+"–"+base_high,
+        "Magnitude per level step":plus_low+"–"+plus_high,
+        "Levels per step":per_level,
+        ...(Number.isFinite(row.metrics?.cost_sp)?{"SP per cast":row.metrics.cost_sp}:{})
+      }));
+    }
+  }
+  if(row.loadout){
+    const names=itemNames([row],catalog);
+    details.push(table(["Equipment slot","Item"],Object.entries(row.loadout).map(([slot,id])=>[
+      slot,names.get(id)??id??"Empty"
+    ])));
+  }
   if(row.class_doc)details.push(facts(row.class_doc.attributes),disclosure("Game class",row.class_doc));
   if(row.actions?.length)details.push(el("h3","Next action"),el("p",note(row.actions[0])),
     disclosure("Training and decisions ("+row.actions.length+")",row.actions));
@@ -76,15 +110,50 @@ function candidateDetails(row) {
     const combat=Object.hasOwn(row.checkpoints[0],"dps");
     details.push(el("h3","Milestones","gap"),combat?
       table(["Stage","Level","DPS","SP before","SP after","Gold spent","Casting policy"],
-        row.checkpoints.map(s=>[s.stage,s.level,s.dps,s.sp_available,s.sp_after_policy,s.spent_gold,s.casting_policy?.join(" → ")])):
+        row.checkpoints.map(s=>[s.stage,s.level,s.dps,s.sp_available,s.sp_after_policy,s.spent_gold,
+          spellLabel?.(s)||s.casting_policy?.join(" → ")])):
       table(["Stage","Level","Game minutes","SP","Gold","Arcane path"],
         row.checkpoints.map(s=>[s.stage,s.state.level,s.state.minutes,s.state.sp,s.state.gold,s.state.arcane_path||"—"])),
       disclosure("Checkpoint outcomes",row.checkpoints));
   }
-  if(row.spell)details.push(disclosure("Spellmaker recipe",row.spell));
-  if(row.purchases?.length)details.push(disclosure("Acquisition",row.purchases));
+  if(!recommendation&&row.spell)details.push(disclosure("Spellmaker recipe",row.spell));
+  if(!recommendation&&row.casting_policy?.length)details.push(el("p","Casting policy · "+row.casting_policy.join(" → ")));
+  if(row.purchases?.length){
+    const names=itemNames([row],catalog);
+    details.push(table(["Purchase","Gold","Offer source"],row.purchases.map(p=>[
+      names.get(p.instance_id)??p.instance_id??p.id,p.price?.gold??p.gold,p.source??"—"
+    ])),disclosure("Acquisition",row.purchases));
+  }
   if(row.trials?.length)details.push(disclosure("Encounter trials",row.trials));
   return details;
+}
+
+function gearBudget(request){
+  return request?.mode==="owned_plus_budget"&&Number.isSafeInteger(request.budget?.gold)?
+    el("p","Submitted gear budget: "+format(request.budget.gold)+" gold","note"):null;
+}
+
+function gearSpend(row,request){
+  if(request?.mode!=="owned_plus_budget")return [];
+  const spent=row.metrics?.gear_gold??row.total_cost?.gold??(row.total_cost?0:null);
+  const remaining=row.budget_remaining?.gold??(Number.isSafeInteger(spent)?request.budget?.gold-spent:null);
+  return Number.isFinite(spent)&&Number.isFinite(remaining)?
+    [facts({"Equipment gold spent":spent,"Budget gold remaining":remaining})]:[];
+}
+
+export function savedGearPane(item,catalog){
+  const rows=resultRows(item.result);
+  if(!rows.length||!item.result.tradeoffs&&(item.request?.encounter||!rows.some(row=>row.loadout)))return null;
+  const container=el("div"),state={index:0};
+  const spellLabel=gearSpellLabels(item.request);
+  function refresh(){
+    const view=gearTradeoff(item.result,rows,state,index=>{state.index=index;refresh();},refresh,spellLabel);
+    const row=rows[state.index];
+    container.replaceChildren(...warningList([item.result.advisories]),...[gearBudget(item.request),view].filter(Boolean),
+      ...gearSpend(row,item.request),...candidateDetails(row,catalog,spellLabel));
+  }
+  refresh();
+  return container;
 }
 
 export function resultsPane(session,handlers){
@@ -154,7 +223,7 @@ export function resultsPane(session,handlers){
         table(["Family",...names.map(pretty),"Replayed rolls"],paired.points.map(point=>{
           const cells=el("div",null,"row");
           for(const sample of point.rolls)cells.append(action("Seed "+sample.seed,()=>pick(sample.witness_index)));
-          return [familyLabel(result,point.family),...names.map(k=>point.means[k]??"�"),cells];
+          return [familyLabel(result,point.family),...names.map(k=>point.means[k]??"—"),cells];
         })));
     }
     if(result.family_comparisons?.length){
@@ -185,6 +254,15 @@ export function resultsPane(session,handlers){
   }
   if(result.assumptions||result.scenario)children.push(disclosure("Encounter assumptions",result.assumptions??result.scenario));
   if(result.sensitivity?.length)children.push(disclosure("Sensitivity to scenario assumptions",result.sensitivity));
+  const spellLabel=job.action?.startsWith("gear ")?gearSpellLabels(job.request):null;
+  const gear=spellLabel&&(result.tradeoffs||!job.request?.encounter&&rows.some(row=>row.loadout));
+  if(gear){
+    const submitted=gearBudget(job.request);
+    if(submitted)children.push(submitted);
+    if(result.exact)children.push(el("p","Exact for the declared domain","note"));
+    else if(rows.length&&!usePreview)children.push(el("p","Best found · "+pretty(result.termination??result.status),"note"));
+    if(!usePreview&&rows.length)children.push(gearTradeoff(result,rows,session,pick,handlers.refresh,spellLabel));
+  }
   if(!rows.length){
     children.push(disclosure("Result details",result)); 
   }else{
@@ -197,26 +275,31 @@ export function resultsPane(session,handlers){
       children.push(table([pretty(result.axis),"SP cost","Can cast","DPS if cast","Damage per SP"],
         rows.map(r=>[r[result.axis],r.metrics.cost_sp,r.metrics.affordable,r.metrics.dps,r.metrics.damage_per_sp])));
     }
-    const page=Math.floor(i/25),start=page*25;
-    const nav=el("div",null,"row gap");
-    nav.append(el("h3","Retained options"),el("small",String(start+1)+"–"+Math.min(start+25,rows.length)+" of "+rows.length,"note"));
-    if(start>0)nav.append(action("Previous",()=>pick(start-1)));
-    if(start+25<rows.length)nav.append(action("Next",()=>pick(start+25)));
-    children.push(nav,table(["Option",...axes.slice(0,3).map(pretty)],rows.slice(start,start+25).map((r,k)=>{
-      const name=r.family?familyLabel(result,r.family)+" · seed "+r.roll_seed:nameOf(r,start+k);
-      const button=action(name,()=>pick(start+k));
-      button.setAttribute("aria-pressed",String(i===start+k));
-      return [button,...axes.slice(0,3).map(a=>metrics(r)[a])];
-    })));
-    children.push(el("h3","Selected option","gap"),facts(metrics(row)),...candidateDetails(row),disclosure("Complete selected option",row));
+    if(!gear||!result.tradeoffs&&!rows.some(r=>Number.isFinite(r.metrics?.damage_per_sp))){
+      const page=Math.floor(i/25),start=page*25;
+      const nav=el("div",null,"row gap");
+      nav.append(el("h3","Retained options"),el("small",String(start+1)+"–"+Math.min(start+25,rows.length)+" of "+rows.length,"note"));
+      if(start>0)nav.append(action("Previous",()=>pick(start-1)));
+      if(start+25<rows.length)nav.append(action("Next",()=>pick(start+25)));
+      children.push(nav,table(["Option",...axes.slice(0,3).map(pretty)],rows.slice(start,start+25).map((r,k)=>{
+        const name=r.family?familyLabel(result,r.family)+" · seed "+r.roll_seed:nameOf(r,start+k);
+        const button=action(name,()=>pick(start+k));
+        button.setAttribute("aria-pressed",String(i===start+k));
+        return [button,...axes.slice(0,3).map(a=>metrics(r)[a])];
+      })));
+    }
+    if(gear)children.push(...gearSpend(row,job.request));
+    children.push(el("h3","Selected option","gap"),facts(metrics(row)),...candidateDetails(row,handlers.catalog,spellLabel),
+      disclosure("Complete selected option",row));
     if(result.kind==="lifecycle"){
       children.push(...buildDetails(result,row,handlers.catalog));
       if(!usePreview&&row.validated&&buildFamily(result,row,handlers.catalog))
         children.push(action("Export game class",()=>handlers.exportFamily(row.family)));
     }
     if(result.marginals&&Object.keys(result.marginals).length){
+      const names=itemNames(rows,handlers.catalog);
       children.push(el("h3","Value of each item","gap"),table(["Excluded item","DPS difference","Damage/SP difference","Search status"],
-        Object.entries(result.marginals).map(([item,m])=>[item,m.delta_best_dps,m.delta_best_damage_per_sp,m.status])),
+        Object.entries(result.marginals).map(([item,m])=>[names.get(item)??item,m.delta_best_dps,m.delta_best_damage_per_sp,m.status])),
         disclosure("Reoptimized upgrade deltas",result.marginals));
     }
     if(row.class_doc&&job.result&&!usePreview)children.push(action("Export game class",()=>handlers.exportClass(i)));
@@ -235,7 +318,7 @@ function compareContext(archive){
   const req=archive.request||{}, op=archive.action||"";
   if(archive.result?.kind==="lifecycle" && archive.result.comparison_hash)
     return JSON.stringify([archive.ruleset_hash,"lifecycle",archive.result.comparison_hash]);
-  const keys=op.startsWith("gear ")?["caster","character","career","target","scenario","encounter","live_observations","domain","spell","spell_policy","capacity","objective","price_factor","save_assumptions","firmament_projection"]:
+  const keys=op.startsWith("gear ")?["caster","character","career","target","scenario","encounter","live_observations","domain","spell","spell_policy","capacity","objective","price_factor","save_assumptions","start_full_sp","firmament_projection"]:
     op==="spell curve"?["caster","character","target","price_factor","live_observations","curve"]:
     op.startsWith("spell ")?["caster","character","target","price_factor","live_observations"]:
     op.startsWith("encounter ")?["actor","scenario","seeds","spells"]:null;
@@ -294,11 +377,12 @@ export function comparePane(archives,state,refresh,meta){
   if(page>0)children.push(action("Previous 50",()=>updatePoint(page-1)));
   if(page+50<rows.length)children.push(action("Next 50",()=>updatePoint(page+50)));
   const first=rows[0],current=rows[i];
+  const saved=i<firstCount?left:right;
+  const spellLabel=saved.action?.startsWith("gear ")?gearSpellLabels(saved.request):null;
   children.push(el("h3","Selected option","gap"),table(["Metric","First option","Selected","Difference"],
     axes.filter(a=>Number.isFinite(metrics(first)[a])&&Number.isFinite(metrics(current)[a])).map(a=>{
       const baseline=metrics(first)[a],picked=metrics(current)[a];return [pretty(a),baseline,picked,picked-baseline];
-    })),...candidateDetails(current),disclosure("Complete selected option",current));
-  const saved=i<firstCount?left:right;
+    })),...candidateDetails(current,meta.catalog,spellLabel),disclosure("Complete selected option",current));
   if(saved.result.kind==="lifecycle"&&saved.ruleset_hash===meta.ruleset_hash&&buildFamily(saved.result,current,meta.catalog)){
     children.push(...buildDetails(saved.result,current,meta.catalog),
       action("Export game class",()=>location.assign("/api/library/export?"+new URLSearchParams({id:saved.id,family:current.family}))));

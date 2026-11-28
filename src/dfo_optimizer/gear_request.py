@@ -81,7 +81,7 @@ def _availability(mode, owned, obtainable, hypothetical, prices, budget, contain
     return None
 
 
-def _item(row, mode, budget, containers, career, settings):
+def _item(row, mode, budget, containers, career, settings, require_attributed_quotes):
     raw = mapping(row.get("item"), "item")
     source = mapping(row.get("acquisition", {}), "acquisition")
     owned = source.get("owned", True)
@@ -102,6 +102,10 @@ def _item(row, mode, budget, containers, career, settings):
     reason = _availability(mode, owned, obtainable, hypothetical, price, budget, container, containers)
     if reason:
         return None, (reason,), worn, ()
+    if require_attributed_quotes and mode == "owned_plus_budget" and not owned:
+        quote = source.get("source")
+        if not isinstance(quote, str) or not quote.strip() or not price:
+            return None, ("missing_attributed_quote",), worn, ()
     details = inspect_item(dict(raw), career=career, worn_slot=worn, **settings)
     reasons = tuple(details["reasons"]) + tuple(details["unsupported"])
     if reasons or not details["placements"]:
@@ -147,7 +151,7 @@ def _source(request):
     return gear, candidates
 
 
-def prepare_inventory(request):
+def prepare_inventory(request, *, require_attributed_quotes=False):
     gear, entries = _source(request)
     mode = request.get("mode", "owned_only")
     if not isinstance(mode, str) or mode not in MODES:
@@ -198,7 +202,8 @@ def prepare_inventory(request):
         if not isinstance(key, str) or not key or len(key) > 256 or key in found:
             raise ValueError("invalid or duplicate physical instance_id")
         found.add(key)
-        option, reasons, worn, blockers = _item(row, mode, budget, containers, career, settings)
+        option, reasons, worn, blockers = _item(
+            row, mode, budget, containers, career, settings, require_attributed_quotes)
         if blockers:
             unsupported[key] = blockers
         if worn is not None:

@@ -96,6 +96,42 @@ def test_source_slot_blockers_donors_and_conditional_legendaries():
         assert r["rate_200"]==round(expected["cast_rate"]*200) and r["cost_sp"]==expected["cost_sp"]
 
 
+def test_selected_frontiers_match_all_recipes_and_priced_copies():
+    items = [option(worn=0), option([0, 0, 12, 0, 0, 0, 0, 0], cost=(4, 0), owned=False),
+             option([0, 0, 12, 0, 0, 0, 0, 0], cost=(6, 0), owned=False)]
+    placements = {0: [(i, 1) for i in range(len(items))]}
+    metrics = ("damage_per_sp", "cost_sp", "remaining_sp", "gear_gold")
+    result = query(items, placements, secondary_metrics=metrics, gold_index=0)
+    assert result["termination"] == "exhausted" and result["cache_hits"] >= 2
+    assert result["results"] == query(items, placements)["results"]
+
+    def values(raw, available, gold):
+        dps, efficiency = axes_metrics(raw["health_loss_sum"], raw["outcomes"],
+                                      raw["rate_200"], raw["cost_sp"])
+        return dps, (efficiency, -raw["cost_sp"], available - raw["cost_sp"], -gold)
+
+    all_points = set()
+    for item in [option(), *items]:
+        caster = {**CTX, "cast_speed_pct": item[0][2]}
+        for recipe in product(*AXES):
+            if recipe[2] > recipe[3] or recipe[4] > recipe[5]:
+                continue
+            spell = evaluate_reference(caster, recipe)
+            if spell["affordable"]:
+                all_points.add(values({**spell, "rate_200": round(spell["cast_rate"] * 200)},
+                                      caster["available_sp"], item[1][0]))
+    for index, metric in enumerate(metrics):
+        pairs = {(dps, axes[index]) for dps, axes in all_points}
+        want = {p for p in pairs if not any(q != p and q[0] >= p[0] and q[1] >= p[1] for q in pairs)}
+        rows = result["frontier_results"][metric]
+        actual = set()
+        for row in rows:
+            slot = row["slots"][0]
+            dps, axes = values(row, CTX["available_sp"], items[slot][1][0] if slot >= 0 else 0)
+            actual.add((dps, axes[index]))
+        assert len(actual) == len(rows) and actual == want
+
+
 def test_limits_and_wide_domain_grid():
     token = _gear.CancelToken()
     token.cancel()

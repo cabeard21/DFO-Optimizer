@@ -138,3 +138,14 @@ A Windows source-checkout observation on a Ryzen 5 5600X used the compiled Cytho
 On the same save, the 64-recipe owned-equipment example exhausted its reviewed domain with four frontier points. With no Firmament tree, it used the saved 234 maximum SP after advising that temporary effects were omitted. With a hypothetical 8-Star Mage allocation through Atronach's Pact, it used 260 projected SP. The highest damage rate rose from 6.59976 to 7.44019, and that recipe's cost fell from 24 to 22 SP. The point totals and target in these runs were test assumptions.
 
 The installed Windows wheel reproduced both Gear results and passed 115 focused tests, including the Chromium workflow. Source regeneration and all seven serial benchmark suites completed. The broad installed run recorded 895 passes, 91.39% Python coverage, a POSIX-only skip, and one Chromium startup timeout in the Progression workflow. That test passed on isolated retry with coverage enabled. Linux wheel and compiler coverage qualification remain open.
+
+## Gear tradeoff frontiers
+
+`tools/benchmark_gear_tradeoffs.py` measured five warm serial calls per workload on installed CPython 3.12 wheels. The Ryzen 5 5600X desktop ran Windows/MSVC. Its single-vCPU Ubuntu guest ran GCC 13.3. Both platforms returned identical result hashes and deterministic node counts across all six runs. The direct baseline uses the legacy damage-per-SP frontier. The melee baseline enables only survival rate.
+
+| Reduced workload | Windows baseline → multi-metric p50 | Ubuntu baseline → multi-metric p50 | Exact nodes | Windows / Ubuntu first independent replay |
+|---|---:|---:|---:|---:|
+| Budget direct cast | 5.26 → 5.36 ms | 4.01 → 3.90 ms | 420 | 4.18 / 3.49 ms |
+| Ordinary melee, 32 seeds | 47.43 → 43.78 ms | 64.66 → 63.08 ms | 2,901 | 21.09 / 26.81 ms |
+
+Process peak RSS reached 27.91 MiB on Windows and 27.86 MiB on Ubuntu. At the two-thirds node cap, the budget workload recovered every exact coordinate on all four axes. The melee workload stopped during the panel for a later setup, and its independently replayed earlier setup recovered zero exact coordinates on all four axes. The exact melee run retained the spellcasting DPS leader at 2.355 DPS and 0/32 survivals, and the shield alternative at 2.264 DPS and 20/32 survivals. These results describe the packaged fixtures and authored encounter.

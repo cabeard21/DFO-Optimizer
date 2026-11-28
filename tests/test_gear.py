@@ -16,6 +16,76 @@ def example(name):
     return json.loads((EXAMPLES / f"gear-{name}.json").read_text())
 
 
+def test_multi_metric_budget_frontiers_share_replayed_candidates():
+    request = example("budget")
+    request["search"] = {"exact": True, "secondary_metrics": ["cost_sp", "remaining_sp", "gear_gold"]}
+    request["marginals"] = False
+    result = GearService().optimize(request)
+    by_id = {row["id"]: row for row in result["candidates"]}
+    assert result["exact"]
+    assert result["tradeoffs"]["baseline_id"] in by_id
+    for group in result["tradeoffs"]["frontiers"]:
+        key = group["metric"]["id"]
+        rows = [by_id[point] for point in group["candidate_ids"]]
+        assert rows and all(row["validated"] for row in rows)
+        for row in rows:
+            if key == "remaining_sp":
+                assert row["metrics"][key] == row["effective"]["available_sp"] - row["metrics"]["cost_sp"]
+            if key == "gear_gold":
+                assert row["metrics"][key] == row["total_cost"].get("gold", 0)
+                assert row["metrics"][key] <= request["budget"]["gold"]
+    assert GearService().optimize(request)["result_hash"] == result["result_hash"]
+
+
+@pytest.mark.parametrize("metrics", [[], ["gear_gold"], ["cost_sp", "cost_sp"], ["bogus"], "cost_sp"])
+def test_direct_tradeoff_selection_requires_available_distinct_ids(metrics):
+    request = example("owned")
+    request.setdefault("search", {})["secondary_metrics"] = metrics
+    with pytest.raises(ValueError):
+        GearService().optimize(request)
+
+
+def test_tradeoff_budget_caps_combined_quotes_and_requires_attribution():
+    request = example("budget")
+    request["marginals"] = False
+    request["search"]["secondary_metrics"] = ["gear_gold"]
+    first = request["offers"][0]
+    second = {**first, "instance_id": "second-quote"}
+    request["offers"].append(second)
+    request["locks"] = {"Amulet0": first["instance_id"], "Amulet1": second["instance_id"]}
+    service = GearService()
+    assert service.optimize(request)["status"] == "infeasible_proven"
+    request["budget"]["gold"] = 200
+    result = service.optimize(request)
+    assert result["candidates"][0]["metrics"]["gear_gold"] == 200
+    assert result["candidates"][0]["budget_remaining"]["gold"] == 0
+    second["acquisition"] = {**second["acquisition"], "source": " "}
+    result = service.optimize(request)
+    assert result["filtered"]["second-quote"] == ("missing_attributed_quote",)
+    assert not result["candidates"]
+
+
+def test_tradeoff_cancel_after_native_scoring_prevents_unchecked_publication(monkeypatch):
+    from dfo_optimizer import _gear
+
+    original = _gear.traverse
+    token = _gear.CancelToken()
+
+    def cancel_before_replay(*args, **kwargs):
+        result = original(*args, **kwargs)
+        assert result["results"]
+        token.cancel()
+        return result
+
+    monkeypatch.setattr(_gear, "traverse", cancel_before_replay)
+    request = example("owned")
+    request["search"]["secondary_metrics"] = ["cost_sp"]
+    result = GearService().optimize(request, cancel=token)
+    assert result["status"] == result["termination"] == "cancelled"
+    assert not result["exact"] and not result["candidates"]
+    assert result["tradeoffs"]["frontiers"][0]["candidate_ids"] == []
+
+
 def item(key, *, owned=True, price=None, available=True):
     return {
         "instance_id": key,
@@ -47,6 +117,10 @@ def test_save_assumptions_use_full_sp_without_altering_imported_snapshot():
     live = {"current_sp": {"value": 25, "source": "sheet", "observed_at_ms": 1}}
     anchored = GearService().optimize({**request, "save_assumptions": True, "live_observations": live})
     assert anchored["sp_basis"] == {"source": "explicit_current", "value": 25}
+    retained = normalize_character({**{k: v for k, v in snapshot.items() if k != "snapshot_hash"},
+                                    "live_observations": live})
+    full = GearService().optimize({**request, "character": retained, "save_assumptions": True, "start_full_sp": True})
+    assert full["sp_basis"] == {"source": "saved_maximum", "value": 123}
 
 
 def test_tracked_firmament_agrees_with_native_planner_on_the_same_worn_gear():

@@ -89,6 +89,18 @@ dfo benchmark --suite combat --workers 1 --output build/combat.json
 
 Each point pairs a complete recipe with expected target HP loss per recast second and per actual SP. The scenario assumes one ordinary, stationary PvE foe and one confirmed hit per cast. Read the returned search status, domain, acquisition evidence, and exclusions before comparing points. The theoretical gear example searches a declared roll catalog.
 
+In **Gear & Loadouts**, choose **Tradeoff metrics** before running. The results show one Pareto graph per metric. Select a point to inspect its loadout, spell, and differences from the highest-DPS setup. In **Budget Upgrades**, enter **Maximum gear spend** to include priced offers. The result records the submitted cap and shows what each setup spends.
+
+Each setup lists its recommended learned spell or ordered casting policy. For a Spell Maker search, the selected setup shows the recipe and SP cost.
+
+Choose **Ordinary melee encounter** to see DPS, damage per SP, and survival rate together. Import your character and choose a **Target NPC**. Barbarian, Warrior, and Knight are available. Gear supplies the modeled opponent and trial seeds. Each setup faces the same level-matched opponent across 32 trials. The workbench displays the assumed stats, equipment, and attack schedule. Gear starts imported characters at the saved maximum SP. Enter a single maximum SP value if the save lacks it. By default Gear searches the character's supported learned spells. Custom requests can still supply a scenario and seeds under **Encounter conditions**. Physical armor, shield coverage and wear affect the result. **More metrics** includes mean ending HP and SP spent per fight.
+
+Ordinary melee Gear lists saved active effects such as disease and survival modifiers as advisories and omits them from the simulation. The encounter still uses the request's observed starting resources.
+
+The CLI accepts `search.secondary_metrics` with the direct-cast IDs `damage_per_sp`, `cost_sp`, `remaining_sp` and `gear_gold`. For a sustained Gear request with `encounter.seeds`, use `survival_rate`, `mean_ending_hp`, `damage_per_sp`, `mean_sp_spent` and `gear_gold`. The gold metric requires Budget Upgrades. `tradeoffs.frontiers` references the replayed witnesses in `candidates` by ID.
+
+Run `dfo gear optimize --request examples/gear-melee.json` for the packaged encounter. The installed-wheel benchmark `python tools/benchmark_gear_tradeoffs.py --output build/gear-tradeoffs.json` compares the legacy direct cast and single-metric melee baselines with multi-metric runs and measures bounded recall on the same reduced requests.
+
 ### Track and optimize a Firmament tree
 
 Open **Firmament** in the local workbench and import a save. Enter your total Stars and Craft points, then choose a supported damage spell and target. Use the tree editor to record your existing allocation, or adopt one of the native search results. Add points or replace the save when your character progresses. The tracker stores these changes locally. Apply the allocation in the game yourself.
@@ -147,7 +159,7 @@ The Rat example uses the public enemy definition and explicitly supplies target 
 dfo ui
 ```
 
-The command starts a server on the loopback interface and opens its local address in your browser. Use `dfo ui --no-browser` to print the address, and Ctrl+C in that terminal to close the workbench. Open a packaged example in Character Creator, Progression, Spell Lab or Gear & Loadouts. Run it and choose **Save to library** to make the result available in **Compare Builds**. **Export archive** includes the frozen request and result. **Data & Diagnostics** shows the installed ruleset, mechanics coverage and benchmark reports. The library persists on this computer.
+The command starts a server on the loopback interface and opens its local address in your browser. Use `dfo ui --no-browser` to print the address, and Ctrl+C in that terminal to close the workbench. Configure a search with the editor or use **Open request** to load your request JSON. Run it and choose **Save to library** to make the result available in **Compare Builds**. **Export archive** includes the frozen request and result. **Data & Diagnostics** shows the installed ruleset, mechanics coverage and benchmark reports. The library persists on this computer.
 
 To choose where the workbench stores its library, set the `DFO_WORKBENCH_HOME` environment variable to a writable directory before starting `dfo ui`.
 

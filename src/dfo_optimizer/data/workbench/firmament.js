@@ -1,5 +1,6 @@
 import {action,el,facts,field,format,panel,pretty,select,table} from "./view.js";
 import {firmamentGraph,pointBalance} from "./firmament-graph.js";
+import {savedMaximumSp} from "./editor.js";
 
 const emptyTree={start:null,keys:[]};
 const sameTree=(a,b)=>a.start===b.start&&a.keys.length===b.keys.length&&a.keys.every(key=>b.keys.includes(key));
@@ -281,7 +282,10 @@ export function gearFirmamentInputs(request,profiles,catalog,rulesetHash,selecte
   if(request.save_assumptions&&saved){
     const observations=request.live_observations??{};
     const resourceFields=el("div",null,"firmament-scenario");
-    for(const [key,label] of [["current_sp","Current SP (optional)"],...(projection?[]:[["max_sp","Maximum SP (optional)"]])]){
+    const max=savedMaximumSp(request),full=request.start_full_sp&&observations.current_sp===undefined;
+    const inputs=full?(projection||max!==undefined?[]:[["max_sp","Maximum SP"]]):
+      [["current_sp","Current SP (optional)"],...(projection?[]:[["max_sp","Maximum SP (optional)"]])];
+    for(const [key,label] of inputs){
       const input=numberInput(observations[key]?.value??"",0,2**30);input.required=false;
       input.addEventListener("change",()=>{
         if(!input.reportValidity())return;
@@ -293,17 +297,15 @@ export function gearFirmamentInputs(request,profiles,catalog,rulesetHash,selecte
       });
       resourceFields.append(field(label,input));
     }
-    selectors.append(resourceFields);
+    if(inputs.length)selectors.append(resourceFields);
     const effects=(saved.unknown_mechanics??[]).filter(value=>value.startsWith("active_effect:"))
       .map(value=>value.replace("active_effect:",""));
-    const current=request.live_observations?.current_sp?.value??saved.live_observations?.current_sp?.value;
-    const max=request.live_observations?.max_sp?.value??saved.live_observations?.max_sp?.value??
-      saved.observations?.resources?.maxMagicka;
+    const current=full?null:observations.current_sp?.value??saved.live_observations?.current_sp?.value;
     if(effects.length)selectors.append(el("p","Unmodeled effects ignored: "+effects.join(", ")+".","warning"));
     const source=current!=null?"Explicit current SP: "+format(current)+".":projection?
       "Starting SP uses the projected maximum with the tracked tree.":max!=null?
         "Starting SP assumes a full pool of "+format(max)+". The saved maximum can include temporary modifiers.":
-        "Supply current or maximum SP to score this save.";
+        full?"Enter maximum SP to start at full capacity.":"Supply current or maximum SP to score this save.";
     selectors.append(el("p",source,"note"));
   }
   return selectors;

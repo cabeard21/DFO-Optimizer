@@ -1,19 +1,20 @@
 export const views = {
-  beginner: {name:"Beginner spellcaster",icon:"✦",operations:{"Recommend My First Spellcaster":["build recommend",null]}},
-  discovery: {name:"Discover Spellcaster Build",icon:"✧",operations:{"Discover builds":["build optimize","discovery-early"]}},
-  creator: {name:"Character Creator", icon:"◇", operations:{"Class search":["class optimize","max-intelligence"]}},
+  beginner: {name:"Beginner spellcaster",icon:"✦",operations:{"Recommend My First Spellcaster":"build recommend"}},
+  discovery: {name:"Discover Spellcaster Build",icon:"✧",operations:{"Discover builds":"build optimize"}},
+  creator: {name:"Character Creator", icon:"◇", operations:{"Class search":"class optimize"}},
   progression: {name:"Progression", icon:"↗", operations:{
-    "Plan training":["progression plan","progression-tradeoffs"],
-    "Plan from creation":["build optimize","build-lifecycle"],
-    "Replan a character":["build replan","build-replan-current"]}},
+    "Plan training":"progression plan",
+    "Plan from creation":"build optimize",
+    "Replan a character":"build replan"}},
   spells: {name:"Spell Lab",icon:"✧", operations:{
-    "Spellmaker search":["spell optimize","spell-auto"],"Evaluate spell":["spell evaluate","spell-fixed"],
-    "Plot spell scaling":["spell curve","spell-scaling"],
-    "Spellbook search":["spellbook optimize","spellbook-auto"],"Evaluate spellbook":["spellbook evaluate","spellbook-fixed"],
-    "Encounter search":["encounter optimize","encounter-dungeon"],"Evaluate encounter":["encounter evaluate","encounter-miss"]}},
+    "Spellmaker search":"spell optimize","Evaluate spell":"spell evaluate",
+    "Plot spell scaling":"spell curve",
+    "Spellbook search":"spellbook optimize","Evaluate spellbook":"spellbook evaluate",
+    "Encounter search":"encounter optimize","Evaluate encounter":"encounter evaluate"}},
   gear: {name:"Gear & Loadouts",icon:"⬡",operations:{
-    "Best owned":["gear optimize","gear-owned"],"Budget upgrades":["gear optimize","gear-budget"],
-    "Available catalog":["gear optimize","gear-catalog"],"Theoretical BIS":["gear optimize","gear-bis"]}},
+    "Best owned":"gear optimize","Budget upgrades":"gear optimize",
+    "Available catalog":"gear optimize","Theoretical BIS":"gear optimize",
+    "Ordinary melee encounter":"gear optimize"}},
   firmament: {name:"Firmament",icon:"✷"},
   compare: {name:"Compare Builds",icon:"≍"},
   diagnostics: {name:"Data & Diagnostics",icon:"◎"}
@@ -58,6 +59,8 @@ export function disclosure(title,value) {
   return box;
 }
 export const pretty = key => key.replaceAll("_"," ").replace(/([a-z])([A-Z])/g,"$1 $2");
+export const spellRanges=["Self","Touch","Single target at range","Close area","Area at range"];
+export const spellElements=["Fire","Frost","Poison","Shock","Magic"];
 export const format = v => typeof v === "number" ? v.toLocaleString(undefined,{maximumFractionDigits:5}) : String(v ?? "Unknown");
 export function facts(values) {
   const list = el("dl",null,"keyvalues");
@@ -102,7 +105,7 @@ export function metrics(row) {
 export function nameOf(row,i) {
   return row.family_id || row.family || row.policy_id || row.id || row.name || row.class_doc?.name || ("Option "+(i+1));
 }
-export function graph(points,x,y,selected,onPick) {
+export function graph(points,x,y,selected,onPick,axes={}) {
   const ns="http://www.w3.org/2000/svg";
   function svg(kind,attrs,text) {
     const e=document.createElementNS(ns,kind);
@@ -110,18 +113,27 @@ export function graph(points,x,y,selected,onPick) {
     if(text!==undefined)e.textContent=text;
     return e;
   }
-  const chart=svg("svg",{viewBox:"0 0 480 195",class:"chart",role:"img","aria-label":pretty(y)+" versus "+pretty(x)+". Use the table to select a point."});
+  const xLabel=axes.x?.label??pretty(x),yLabel=axes.y?.label??pretty(y);
+  const xFormat=axes.x?.format??format,yFormat=axes.y?.format??format;
+  const chart=svg("svg",{viewBox:"0 0 480 195",class:"chart",role:"img","aria-label":yLabel+" versus "+xLabel+". Use the table to select a point."});
   const valid=points.map((row,i)=>({m:metrics(row),i})).filter(p=>Number.isFinite(p.m[x])&&Number.isFinite(p.m[y]));
   if(!valid.length)return el("p","No shared numeric points for these axes.","note");
-  const range = axis => valid.reduce(([lo,hi],p)=>[Math.min(lo,p.m[axis]),Math.max(hi,p.m[axis])],[Infinity,-Infinity]);
-  const [xmin,xmax]=range(x),[ymin,ymax]=range(y);
+  const range = (axis,zeroBased) => {
+    const [lo,hi]=valid.reduce(([lo,hi],p)=>[Math.min(lo,p.m[axis]),Math.max(hi,p.m[axis])],[Infinity,-Infinity]);
+    if(!zeroBased)return [lo,hi];
+    return [Math.min(0,lo),lo===0&&hi===0?1:Math.max(0,hi)];
+  };
+  const [xmin,xmax]=range(x,axes.x?.zeroBased),[ymin,ymax]=range(y,axes.y?.zeroBased);
   const frac=(v,min,max)=>max===min ? 0.5 : (v-min)/(max-min);
   chart.append(svg("path",{d:"M62 18 V152 H453",fill:"none",stroke:"#aaa9bf"}));
-  for(const [px,py,label,anchor] of [[58,23,format(ymax),"end"],[58,151,format(ymin),"end"],[62,169,format(xmin),"start"],[453,169,format(xmax),"end"],[250,188,pretty(x),"middle"],[68,13,pretty(y),"start"]])
+  for(const [px,py,label,anchor] of [[58,23,yFormat(ymax),"end"],[58,151,yFormat(ymin),"end"],[62,169,xFormat(xmin),"start"],[453,169,xFormat(xmax),"end"],[250,188,xLabel,"middle"],[68,13,yLabel,"start"]])
     chart.append(svg("text",{x:px,y:py,"text-anchor":anchor},label));
   for(const {m,i} of valid) {
-    const dot=svg("circle",{cx:68+380*frac(m[x],xmin,xmax),cy:145-119*frac(m[y],ymin,ymax),r:i===selected?6:4,class:i===selected?"selected":""});
-    dot.append(svg("title",{},nameOf(points[i],i)+" · "+format(m[x])+" / "+format(m[y])));
+      const fx=frac(m[x],xmin,xmax),fy=frac(m[y],ymin,ymax);
+      const cx=axes.x?.zeroBased?62+391*fx:68+380*fx;
+      const cy=axes.y?.zeroBased?152-134*fy:145-119*fy;
+      const dot=svg("circle",{cx,cy,r:i===selected?6:4,class:i===selected?"selected":""});
+    dot.append(svg("title",{},(axes.name?.(points[i],i)??nameOf(points[i],i))+" · "+xFormat(m[x])+" / "+yFormat(m[y])));
     dot.addEventListener("click",()=>onPick(i)); chart.append(dot);
   }
   return chart;

@@ -1,0 +1,416 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic ordinary solo PvE melee fixture with attributed starting resources.",
+  "character": {
+    "v": 1,
+    "characterId": "m4-synthetic",
+    "name": "Melee tradeoff witness",
+    "raceId": 1,
+    "level": 1,
+    "skills": [
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20
+    ],
+    "masteredSkills": [],
+    "arcanePath": null,
+    "martialPath": null,
+    "stats": {
+      "strength": 70,
+      "intelligence": 70,
+      "willpower": 70,
+      "agility": 70,
+      "endurance": 70,
+      "personality": 70,
+      "speed": 70,
+      "luck": 70
+    },
+    "career": {
+      "primarySkills": [
+        22,
+        23,
+        24
+      ],
+      "majorSkills": [
+        25,
+        26,
+        27
+      ],
+      "minorSkills": [
+        13,
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "advancementMultiplier": 0.3,
+      "hitPointsPerLevel": 30,
+      "abilityFlagsAndSpellPointsBitfield": 0
+    },
+    "spells": [
+      {
+        "custom": true,
+        "index": -1,
+        "rangeType": 1,
+        "element": 4,
+        "name": "Ward-run spark",
+        "effects": [
+          {
+            "type": 4,
+            "subType": 0,
+            "magnitudeBaseLow": 7,
+            "magnitudeBaseHigh": 12,
+            "magnitudeLevelBase": 1,
+            "magnitudeLevelHigh": 1,
+            "magnitudePerLevel": 20
+          }
+        ]
+      }
+    ],
+    "items": [
+      {
+        "group": "MiscItems",
+        "templateIndex": 132
+      },
+      {
+        "group": "Armor",
+        "templateIndex": 112,
+        "material": 512,
+        "currentCondition": 80,
+        "maxCondition": 80,
+        "rarity": "magic",
+        "affixes": [
+          {
+            "id": "stat",
+            "param": "speed",
+            "value": 5
+          }
+        ]
+      },
+      {
+        "group": "Armor",
+        "templateIndex": 112,
+        "material": 521,
+        "currentCondition": 80,
+        "maxCondition": 80
+      }
+    ],
+    "goldPieces": 250,
+    "fatigue": 28000,
+    "maxHealth": 52,
+    "health": 52,
+    "classicMinutes": 1000,
+    "lastSkillCheckTime": 1000,
+    "timeOfLastSkillTraining": 0,
+    "reflexes": 2,
+    "readyToLevelUp": false,
+    "startingLevelUpSkillSum": 120,
+    "currentLevelUpSkillSum": 120,
+    "chargenDone": true,
+    "skillUses": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "skillUseFrac": null,
+    "skillProgress": null,
+    "bankAccounts": [],
+    "restNightAt": null
+  },
+  "live_observations": {
+    "current_sp": {
+      "value": 200,
+      "observed_at_ms": 1,
+      "source": "Synthetic character sheet at scenario start"
+    },
+    "max_sp": {
+      "value": 210,
+      "observed_at_ms": 1,
+      "source": "Synthetic character sheet at scenario start"
+    }
+  },
+  "mode": "owned_only",
+  "spellbook": {
+    "mode": "fixed_spellbook",
+    "policies": [
+      [
+        "known/-1"
+      ]
+    ]
+  },
+  "encounter": {
+    "environment": "darkness",
+    "seeds": [
+      2129709524,
+      2959959380,
+      3339529484,
+      981876624,
+      919313538,
+      3909646546,
+      2602270634,
+      1586124758,
+      4049611007,
+      1390044029,
+      2566199591,
+      1198979691,
+      1062170321,
+      3740184861,
+      3989915017,
+      2631224694,
+      2590467431,
+      3294155842,
+      4007954365,
+      2161889625,
+      3929868505,
+      3713542821,
+      1840477511,
+      3115871837,
+      367678936,
+      977963264,
+      3014123789,
+      2329002322,
+      1733138181,
+      1624783206,
+      3271123180,
+      1551369006
+    ],
+    "scenario": {
+      "id": "ordinary-melee-gear",
+      "horizon_us": 11000000,
+      "evidence": "Authored solo PvE comparison. The opponent and swing opportunities form a fixed benchmark scenario.",
+      "enemies": [
+        {
+          "id": "ordinary foe",
+          "hp": 160,
+          "level": 1,
+          "willpower": 50,
+          "x_mm": 1000,
+          "z_mm": 0
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "melee",
+          "time_us": 350000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 1200000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 2050000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 2900000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 3750000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 4600000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 5450000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 6300000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 7150000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 8000000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 8850000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 9700000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        },
+        {
+          "kind": "melee",
+          "time_us": 10550000,
+          "source": 0,
+          "evidence": "Authored swing window"
+        }
+      ],
+      "physical": {
+        "core": "ordinary_online_pcaao_v1",
+        "fallback": false,
+        "frame_us": 16667,
+        "evidence": "Authored ordinary class opponent with one sword",
+        "enemies": [
+          {
+            "level": 1,
+            "skills": [
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55,
+              55
+            ],
+            "attributes": [
+              50,
+              50,
+              50,
+              50,
+              50,
+              50,
+              50,
+              50
+            ],
+            "race_id": 1,
+            "career_index": 1,
+            "min_metal": -1,
+            "career": {},
+            "armor": [],
+            "weapon": {
+              "templateIndex": 113,
+              "group": "Weapons",
+              "material": 6,
+              "currentCondition": 50,
+              "maxCondition": 50
+            },
+            "evidence": "Synthetic ordinary class enemy state for a repeatable scenario"
+          }
+        ]
+      }
+    }
+  },
+  "search": {
+    "exact": true,
+    "secondary_metrics": [
+      "survival_rate",
+      "damage_per_sp"
+    ]
+  }
+}

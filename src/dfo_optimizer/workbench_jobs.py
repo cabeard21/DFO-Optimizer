@@ -8,6 +8,7 @@ from threading import Event, RLock
 from time import perf_counter
 from uuid import uuid4
 
+from .gear_tradeoffs import is_sustained
 from .workbench_services import ACTIONS, MODES, execute, inline_only, is_discovery, limited_request, searchable, search_token
 
 
@@ -117,6 +118,10 @@ class Jobs:
         # Never splice their results into the final service result or its proof.
         if not searchable(job.action):
             return
+        if job.action == "gear optimize":
+            search = job.request.get("search", {})
+            if is_sustained(job.request) or isinstance(search, dict) and "secondary_metrics" in search:
+                return
         for budget in (512, 8192):
             controls = job.request if job.action == "class optimize" else job.request.get("search",{})
             key = "max_events" if job.action.startswith("encounter ") else "max_nodes"
