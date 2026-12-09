@@ -13,9 +13,12 @@ dependencies = []
 [project.scripts]
 dfo = "dfo_optimizer.cli:main"
 
+[project.optional-dependencies]
+save-archive = ["paramiko==5.1.0", "mcp==1.30.0"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["dfo_optimizer*"]
+include = ["dfo_optimizer*", "dfo_save_archive*"]
 
 [tool.setuptools.package-data]
 dfo_optimizer = ["*.hpp", "*.pyx", "*.pxi", "*.pxd", "data/*", "data/**/*"]

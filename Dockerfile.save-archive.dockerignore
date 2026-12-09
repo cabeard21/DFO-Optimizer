@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!setup.py
+!README.md
+!MANIFEST.in
+!src/
+!src/**
+!examples/
+!examples/**
+!tests/
+!tests/fixtures/
+!tests/fixtures/dhargo/
+!tests/fixtures/dhargo/observations.json
+**/__pycache__/
+**/*.pyd
+**/*.so
