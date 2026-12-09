@@ -1,0 +1,50 @@
+name: Daggerfall save archive ARM64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "src/dfo_save_archive/**"
+      - "src/dfo_optimizer/**"
+      - "tests/test_save_archive*"
+      - "Dockerfile.save-archive*"
+      - ".github/workflows/save-archive.yml"
+      - "pyproject.toml"
+      - "setup.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test installed ARM64 image
+        run: |
+          docker build --file Dockerfile.save-archive --tag dfo-saves:ci \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          test "$(docker image inspect --format '{{.Architecture}}' dfo-saves:ci)" = arm64
+          docker run --rm dfo-saves:ci --help
+      - name: Test the installed archive and MCP on ARM64
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD/tests,target=/test-suite,readonly" \
+            --entrypoint /bin/sh dfo-saves:ci -ec '
+              python -m pip install --no-cache-dir --target /tmp/test-deps pytest==8.4.2
+              PYTHONPATH=/tmp/test-deps python -m pytest -p no:cacheprovider -q /test-suite/test_save_archive*.py
+            '
+      - name: Publish tested image
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-saves:sha-${GITHUB_SHA}"
+          docker tag dfo-saves:ci "$image"
+          docker push "$image"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"
