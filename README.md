@@ -176,6 +176,30 @@ dfo gear optimize --character tests/fixtures/character/export.zip --slot 0 --req
 
 Saved SP can omit online bonuses. For automatic searches the example records a separately attributed observation of current SP. Replace that observation with your own value, source and timestamp when using your save. Plain v1 `SaveData.txt`, slot directories, and portable character JSON also work. [Save fixture and schema examples](tests/fixtures/character/README.md)
 
+### Group realm exports in the save archive
+
+Use **Online → Copy to offline** from the desktop game. The archive preserves the
+original files and offline character ID for each export. The save card records
+the local export time. Later revisions of a known offline copy use its offline
+history, including when you overwrite the original slot after playing the copy.
+
+Before reindexing a deployed archive, stop the poller, disable device pruning,
+and check `status` for pending cleanup. Run the commands inside the archive
+container with its normal data and config mounts. For example, enroll a verified
+Rehvun export seen on the device configured as `pc`:
+
+```sh
+python -m dfo_save_archive reindex --profile rehvun --seed "$SEED_HASH" --device pc
+python -m dfo_save_archive reindex --profile rehvun --seed "$SEED_HASH" --device pc --apply --backup /data/before-reindex.sqlite3
+python -m dfo_save_archive reindex --profile rehvun --seed "$SEED_HASH" --device pc
+```
+
+Check the preview before applying. The backup path must be new. After applying,
+the same preview should show no changes. The old name-only `realm_aliases`
+configuration no longer enrolls profiles. Use `status` to inspect identity
+decisions, `attach REVISION_HASH rehvun` or `detach REVISION_HASH` to correct
+one revision, and `export REVISION_HASH DESTINATION` to restore its files.
+
 ## Rebuild and verify
 
 Normal search runs offline from the packaged ruleset. For extraction and oracle replay, install Git and Node 22.18, then obtain the pinned reference in the ignored vendor directory.

@@ -92,6 +92,12 @@ def _devices(connection):
 def _character_ids(connection, character):
     if connection.execute("SELECT 1 FROM revisions WHERE character_key = ? LIMIT 1", (character,)).fetchone():
         return [character]
+    if character.startswith("game:"):
+        return [row[0] for row in connection.execute("""
+            SELECT DISTINCT character_key FROM revisions
+            WHERE json_extract(snapshot, '$.observations.character_id') = ?
+            ORDER BY character_key LIMIT ?
+        """, (character[5:], MAX_PAGE))]
     name = character.casefold()
     rows = connection.execute("SELECT DISTINCT character_key, name FROM revisions ORDER BY character_key")
     return list(dict.fromkeys(row["character_key"] for row in rows if row["name"].casefold() == name))
@@ -172,7 +178,7 @@ def make_app(db_path, token):
                         expected_revision: str | None = None) -> dict[str, Any]:
         """Read the newest archived save across both devices by character ID or unique name.
 
-        Times are Unix milliseconds. Resources are saved snapshot values. Pass the returned
+        Saved times are local slot timestamps in Unix milliseconds. Resources are saved snapshot values. Pass the returned
         revision hash as expected_revision when requesting another inventory page.
         """
         return reader.get_latest_save(character, inventory_offset, inventory_limit, expected_revision)
