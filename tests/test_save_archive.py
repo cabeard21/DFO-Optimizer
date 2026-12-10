@@ -14,7 +14,6 @@ from dfo_save_archive.poller import Collector
 class Device:
     def __init__(self):
         self.dirs = {}
-        self.active = False
         self.changed = False
 
     def listdir(self, path):
@@ -33,9 +32,6 @@ class Device:
     def read(self, path, limit):
         folder, name = path.rsplit("/", 1)
         return self.dirs[folder][name]
-
-    def closed(self):
-        return not self.active
 
     def mkdir(self, path):
         self.dirs.setdefault(path, {})
@@ -82,7 +78,7 @@ def preview(archive, device="pc"):
     return json.loads(row[0])
 
 
-def test_verified_realm_exports_preview_prune_and_stay_exportable(tmp_path):
+def test_verified_realm_exports_prune_without_probe_and_stay_exportable(tmp_path):
     path = tmp_path / "archive.sqlite3"
     remote = Device()
     older = revision("Arden", "copy0", 1, realm=True)
@@ -102,10 +98,7 @@ def test_verified_realm_exports_preview_prune_and_stay_exportable(tmp_path):
         collector = Collector(archive, {"pc": True})
         collector.scan("pc", remote)
         assert preview(archive) == []
-        remote.active = True
-        collector.scan("pc", remote)
         assert set(remote.dirs) == {"SAVE0", "SAVE1"}
-        remote.active = False
         collector.scan("pc", remote)
         assert set(remote.dirs) == {"SAVE1"}
         assert archive.files(older_hash) == older
@@ -186,16 +179,15 @@ def test_realm_pruning_rechecks_identity_after_preview(tmp_path, monkeypatch):
         keeper_hash = enroll_realm(archive, path, remote)
         collector = Collector(archive, {"pc": True})
         collector.scan("pc", remote)
-        closed = remote.closed
+        begin = collector.begin
 
-        def detach_after_preview():
+        def detach_after_preview(device, transport, candidate):
             assert preview(archive) == [["SAVE0", target_hash, "SAVE1", keeper_hash]]
             with Archive(path) as operator_archive:
                 override(operator_archive, target_hash, None)
-            monkeypatch.setattr(remote, "closed", closed)
-            return True
+            return begin(device, transport, candidate)
 
-        monkeypatch.setattr(remote, "closed", detach_after_preview)
+        monkeypatch.setattr(collector, "begin", detach_after_preview)
         collector.scan("pc", remote)
         assert set(remote.dirs) == {"SAVE0", "SAVE1"}
         assert not archive.db.execute("SELECT 1 FROM cleanup").fetchone()
@@ -298,10 +290,6 @@ def test_archive_gate_and_reused_slot(tmp_path):
         collector = Collector(archive, {"pc": True})
         collector.scan("pc", remote)
         assert "SAVE0" in remote.dirs
-        remote.active = True
-        collector.scan("pc", remote)
-        assert "SAVE0" in remote.dirs
-        remote.active = False
         collector.scan("pc", remote)
         assert set(remote.dirs) == {"SAVE0", "SAVE1"}
         remote.dirs["SAVE0"] = revision("Arden", "third", 3, realm=True)
@@ -427,24 +415,25 @@ def test_operator_commands_and_identity_reindex(tmp_path, monkeypatch, capsys):
     assert invoke("export", "unknown", str(destination)) == 1
 
 
-def test_config_validates_credentials_and_device_ids(tmp_path):
+@pytest.mark.parametrize("prune", [False, True])
+def test_config_validates_sftp_credentials_and_device_ids(tmp_path, prune):
     from dfo_save_archive.__main__ import configuration
 
     path = tmp_path / "config.toml"
-    path.write_text("""
+    path.write_text(f"""
 [[devices]]
 id = "pc"
 host = "pc.lan"
 sftp_user = "reader"
 sftp_key = "/secrets/reader"
-probe_user = "probe"
-probe_key = "/secrets/probe"
 known_hosts = "/secrets/known_hosts"
+prune = {str(prune).lower()}
 """, encoding="utf-8")
     devices = configuration(path)
     assert devices[0]["id"] == "pc"
+    assert devices[0]["prune"] is prune
     source = path.read_text(encoding="utf-8")
-    for bad in ('id = "wrong/path"', 'probe_user = ""'):
+    for bad in ('id = "wrong/path"', 'sftp_user = ""', 'prune = "yes"'):
         key = bad.split(" =")[0]
         path.write_text("\n".join(bad if row.startswith(f"{key} =") else row
                                   for row in source.splitlines()), encoding="utf-8")

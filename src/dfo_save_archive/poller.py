@@ -60,7 +60,7 @@ class Collector:
         outstanding = self.archive.db.execute("SELECT 1 FROM cleanup WHERE device=?", (device,)).fetchone()
         status = "pending_cleanup" if outstanding else "settling" if incomplete else "ready"
         self.archive.report(device, status, preview, scanned=True)
-        if outstanding or not self.pruning[device] or not preview or not remote.closed():
+        if outstanding or not self.pruning[device] or not preview:
             return
         for candidate in preview:
             if not self.begin(device, remote, candidate):
@@ -72,8 +72,6 @@ class Collector:
             self.archive.files(digest)
             if fingerprint(read_files(remote, slot)) != digest:
                 return False
-        if not remote.closed():
-            return False
         holding = f".dfo-hold-{uuid4().hex}"
         db = self.archive.db
         with transaction(db, write=True):
@@ -95,8 +93,6 @@ class Collector:
                 remote.rmdir(holding)
             self.clear(row)
             return True
-        if not remote.closed():
-            return False
         original = self.archive.files(row["target_hash"])
         self.archive.files(row["keeper_hash"])
         candidate = (target, row["target_hash"], row["keeper"], row["keeper_hash"])
@@ -109,8 +105,6 @@ class Collector:
             keeper_ok = fingerprint(read_files(remote, row["keeper"])) == row["keeper_hash"]
         except (OSError, ValueError):
             matches = keeper_ok = False
-        if not remote.closed():
-            return False
         if not (matches and keeper_ok) or exists(remote, target):
             return False
         with self.archive.db:

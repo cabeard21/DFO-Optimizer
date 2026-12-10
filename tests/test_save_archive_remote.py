@@ -1,4 +1,3 @@
-from io import BytesIO
 from stat import S_IFDIR, S_IFLNK, S_IFREG
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -15,14 +14,12 @@ def device():
     return {
         "id": "pc", "host": "pc.home", "port": 2222, "root": "/saves",
         "sftp_user": "files", "sftp_key": "files.key", "known_hosts": "known_hosts",
-        "probe_user": "probe", "probe_key": "probe.key",
     }
 
 
 @pytest.fixture
 def connection(monkeypatch):
     client = MagicMock()
-    client.__enter__.return_value = client
     monkeypatch.setattr("dfo_save_archive.remote.paramiko.SSHClient", lambda: client)
     return client
 
@@ -44,6 +41,7 @@ def test_sftp_uses_only_pinned_host_and_key(device, connection):
     assert (settings["port"], settings["username"], settings["key_filename"]) == (2222, "files", "files.key")
     assert settings["look_for_keys"] is settings["allow_agent"] is False
     sftp.listdir_iter.assert_called_once_with("/saves", read_aheads=1)
+    connection.exec_command.assert_not_called()
     connection.close.assert_called_once()
 
 
@@ -113,26 +111,3 @@ def test_quarantine_file_operations_require_correct_types(device, connection):
     sftp.mkdir.assert_called_once_with("/saves/.dfo-quarantine", mode=0o700)
     sftp.remove.assert_called_once_with("/saves/.dfo-quarantine/SaveData.txt")
     sftp.rmdir.assert_called_once_with("/saves/.dfo-quarantine")
-
-
-@pytest.mark.parametrize("failure", [TimeoutError, EOFError, PermissionError])
-def test_probe_defers_on_transport_failure(device, connection, failure):
-    connection.exec_command.side_effect = failure
-    assert Remote(device).closed() is False
-
-
-@pytest.mark.parametrize(("output", "error", "status", "expected"), [
-    (b"closed", b"", 0, True), (b"closed\r\n", b"", 0, True),
-    (b"active\n", b"", 0, False), (b"closed\nchanged", b"", 0, False),
-    (b"closed\n", b"probe warning", 0, False), (b"closed\n", b"", 1, False),
-    (b"closed\n", b"", -1, False),
-])
-def test_probe_requires_exact_success(device, connection, output, error, status, expected):
-    stdout = BytesIO(output)
-    stdout.channel = MagicMock()
-    stdout.channel.recv_exit_status.return_value = status
-    connection.exec_command.return_value = (BytesIO(), stdout, BytesIO(error))
-    assert Remote(device).closed() is expected
-    settings = connection.connect.call_args.kwargs
-    assert (settings["username"], settings["key_filename"]) == ("probe", "probe.key")
-    assert connection.exec_command.call_args.args == ("dfo-save-status",)

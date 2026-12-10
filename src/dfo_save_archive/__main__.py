@@ -28,7 +28,7 @@ def configuration(path):
     for device in devices:
         if not ID.fullmatch(device["id"]) or type(device.get("prune", False)) is not bool:
             raise ValueError("Invalid device ID or prune flag")
-        for key in ("host", "sftp_user", "sftp_key", "probe_user", "probe_key", "known_hosts"):
+        for key in ("host", "sftp_user", "sftp_key", "known_hosts"):
             if not isinstance(device.get(key), str) or not device[key].strip():
                 raise ValueError(f"Expected nonempty device setting {key}")
     return devices
