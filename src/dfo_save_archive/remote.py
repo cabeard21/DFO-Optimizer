@@ -24,8 +24,7 @@ def _components(path):
 
 @contextmanager
 def _channel_deadline(client):
-    # Paramiko channel requests and exit-status waits have no socket read timeout.
-    # Closing this session's transport also releases those waits.
+    # Opening the SFTP subsystem can block without a socket read timeout.
     timer = Timer(TIMEOUT_SECONDS, client.close)
     timer.daemon = True
     timer.start()
@@ -43,14 +42,14 @@ class Remote:
             raise ValueError("SFTP root must be an absolute POSIX path")
         self.root = () if root == "/" else _components(root[1:])
 
-    def _connect(self, role):
+    def _connect(self):
         client = paramiko.SSHClient()
         client.load_host_keys(self.device["known_hosts"])
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         try:
             client.connect(
                 self.device["host"], port=self.device.get("port", 22),
-                username=self.device[f"{role}_user"], key_filename=self.device[f"{role}_key"],
+                username=self.device["sftp_user"], key_filename=self.device["sftp_key"],
                 look_for_keys=False, allow_agent=False, timeout=TIMEOUT_SECONDS,
                 banner_timeout=TIMEOUT_SECONDS, auth_timeout=TIMEOUT_SECONDS,
                 channel_timeout=TIMEOUT_SECONDS,
@@ -61,7 +60,7 @@ class Remote:
         return client
 
     def __enter__(self):
-        self.client = self._connect("sftp")
+        self.client = self._connect()
         try:
             with _channel_deadline(self.client):
                 self.sftp = self.client.open_sftp()
@@ -143,16 +142,3 @@ class Remote:
         full_path = self._path(path)
         self._require_kind(self.sftp.lstat(full_path), S_ISDIR)
         self.sftp.rmdir(full_path)
-
-    def closed(self):
-        """Accept only the exact success status from the separately forced probe."""
-        try:
-            with self._connect("probe") as client, _channel_deadline(client):
-                stdin, stdout, stderr = client.exec_command("dfo-save-status", timeout=TIMEOUT_SECONDS)
-                stdin.close()
-                answer = stdout.read(9)
-                if answer not in (b"closed", b"closed\n", b"closed\r\n") or stderr.read(1):
-                    return False
-                return stdout.channel.recv_exit_status() == 0
-        except (KeyError, OSError, EOFError, paramiko.SSHException):
-            return False

@@ -215,8 +215,9 @@ ID with multiple local slots or an archived offline history stays under that rul
 
 Verify that an archived revision can be exported and loaded before enabling
 `prune = true` for one device and restarting the poller. Run one poller per
-archive. Cleanup requires the game to be closed and preserves every archived
-revision for restore.
+archive. Pruning uses the device's SFTP connection and can run while the game
+is open. It preserves every archived revision for restore. You can remove
+`probe_user` and `probe_key` settings from the device configuration.
 
 Resolve pending holds before applying an identity reindex. If a hold requires
 manual recovery, stop the poller, preserve the held directory outside the save
