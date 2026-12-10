@@ -200,6 +200,30 @@ configuration no longer enrolls profiles. Use `status` to inspect identity
 decisions, `attach REVISION_HASH rehvun` or `detach REVISION_HASH` to correct
 one revision, and `export REVISION_HASH DESTINATION` to restore its files.
 
+### Preview and enable device pruning
+
+With `prune = false`, let the poller complete two stable scans and inspect the
+target and keeper pairs in `python -m dfo_save_archive status`. On a profile's
+approved device, cleanup keeps the automatically matched realm export with the
+latest save-card timestamp, including when older exports contain different game
+state. Cleanup preserves exports when distinct saves tie for newest. The game
+also marks copies of recovered unsent realm progress as realm exports. Those
+copies follow the same rule.
+
+Saves with a shared offline ID still follow the existing newest-save rule. An
+ID with multiple local slots or an archived offline history stays under that rule.
+
+Verify that an archived revision can be exported and loaded before enabling
+`prune = true` for one device and restarting the poller. Run one poller per
+archive. Cleanup requires the game to be closed and preserves every archived
+revision for restore.
+
+Resolve pending holds before applying an identity reindex. If a hold requires
+manual recovery, stop the poller, preserve the held directory outside the save
+root, and restore into an unused slot with the game closed. Use the version
+that created the journal to clear the resolved entry on its next cleanup scan,
+then stop the poller and disable pruning before reindexing.
+
 ## Rebuild and verify
 
 Normal search runs offline from the packaged ruleset. For extraction and oracle replay, install Git and Node 22.18, then obtain the pinned reference in the ignored vendor directory.

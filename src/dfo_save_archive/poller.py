@@ -1,27 +1,13 @@
 """Pi-side scan and journaled cleanup, independent of the SSH transport."""
 
-from collections import defaultdict
 import logging
 from uuid import uuid4
 
 from .archive import LIMITS, SLOT, fingerprint, read_files, read_slot
+from .identity import transaction
+from .pruning import cleanup_candidates, eligible_pair
 
 LOG = logging.getLogger(__name__)
-
-
-def cleanup_candidates(slots):
-    grouped = defaultdict(list)
-    for slot, revision in slots.items():
-        grouped[revision.offline_id].append((slot, revision))
-    for group in grouped.values():
-        newest = max(revision.saved_ms for _, revision in group)
-        keepers = [(slot, rev) for slot, rev in group if rev.saved_ms == newest]
-        if len({rev.hash for _, rev in keepers}) != 1:
-            continue
-        keeper, retained = min(keepers, key=lambda entry: int(entry[0][4:]))
-        for slot, revision in group:
-            if slot != keeper:
-                yield slot, revision.hash, keeper, retained.hash
 
 
 def exists(remote, path):
@@ -70,7 +56,7 @@ class Collector:
         for slot, revision in sorted(new_sightings, key=lambda entry: (entry[1].saved_ms, int(entry[0][4:]))):
             self.archive.save(device, slot, revision)
         self.previous[device] = observed
-        preview = [] if incomplete else list(cleanup_candidates(slots))
+        preview = [] if incomplete else list(cleanup_candidates(self.archive.db, device, slots))
         outstanding = self.archive.db.execute("SELECT 1 FROM cleanup WHERE device=?", (device,)).fetchone()
         status = "pending_cleanup" if outstanding else "settling" if incomplete else "ready"
         self.archive.report(device, status, preview, scanned=True)
@@ -82,8 +68,6 @@ class Collector:
 
     def begin(self, device, remote, candidate):
         target, target_hash, keeper, keeper_hash = candidate
-        if not self.same_offline_character(target_hash, keeper_hash):
-            return False
         for slot, digest in ((target, target_hash), (keeper, keeper_hash)):
             self.archive.files(digest)
             if fingerprint(read_files(remote, slot)) != digest:
@@ -91,9 +75,13 @@ class Collector:
         if not remote.closed():
             return False
         holding = f".dfo-hold-{uuid4().hex}"
-        with self.archive.db:
-            self.archive.db.execute("INSERT INTO cleanup VALUES (?, ?, ?, ?, ?, ?, 0)",
-                                    (device, holding, *candidate))
+        db = self.archive.db
+        with transaction(db, write=True):
+            if db.execute("SELECT 1 FROM cleanup WHERE device=?", (device,)).fetchone():
+                return False
+            if not eligible_pair(db, device, candidate):
+                return False
+            db.execute("INSERT INTO cleanup VALUES (?, ?, ?, ?, ?, ?, 0)", (device, holding, *candidate))
         remote.mkdir(holding)
         remote.rename(target, f"{holding}/{target}")
         row = self.archive.db.execute("SELECT * FROM cleanup WHERE holding=?", (holding,)).fetchone()
@@ -109,10 +97,11 @@ class Collector:
             return True
         if not remote.closed():
             return False
-        if not self.same_offline_character(row["target_hash"], row["keeper_hash"]):
-            return False
         original = self.archive.files(row["target_hash"])
         self.archive.files(row["keeper_hash"])
+        candidate = (target, row["target_hash"], row["keeper"], row["keeper_hash"])
+        if not eligible_pair(self.archive.db, row["device"], candidate):
+            return False
         try:
             moved = read_files(remote, moved_slot, partial=bool(row["purging"]))
             matches = (all(original.get(name) == data for name, data in moved.items())
@@ -140,12 +129,3 @@ class Collector:
         with self.archive.db:
             self.archive.db.execute("DELETE FROM cleanup WHERE device=? AND holding=?",
                                     (row["device"], row["holding"]))
-
-    def same_offline_character(self, target_hash, keeper_hash):
-        rows = self.archive.db.execute("""
-            SELECT json_extract(snapshot, '$.observations.character_id')
-            FROM revisions WHERE hash IN (?, ?)
-        """, (target_hash, keeper_hash)).fetchall()
-        return len(rows) == len({target_hash, keeper_hash}) and rows[0][0] and all(
-            row[0] == rows[0][0] for row in rows
-        )
