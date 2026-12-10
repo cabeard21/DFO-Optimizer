@@ -1,11 +1,10 @@
 """Pi-side scan and journaled cleanup, independent of the SSH transport."""
 
 from collections import defaultdict
-import json
 import logging
 from uuid import uuid4
 
-from .archive import LIMITS, SLOT, character_key, fingerprint, read_files, read_slot
+from .archive import LIMITS, SLOT, fingerprint, read_files, read_slot
 
 LOG = logging.getLogger(__name__)
 
@@ -13,7 +12,7 @@ LOG = logging.getLogger(__name__)
 def cleanup_candidates(slots):
     grouped = defaultdict(list)
     for slot, revision in slots.items():
-        grouped[revision.character_key].append((slot, revision))
+        grouped[revision.offline_id].append((slot, revision))
     for group in grouped.values():
         newest = max(revision.saved_ms for _, revision in group)
         keepers = [(slot, rev) for slot, rev in group if rev.saved_ms == newest]
@@ -34,9 +33,8 @@ def exists(remote, path):
 
 
 class Collector:
-    def __init__(self, archive, aliases, pruning):
+    def __init__(self, archive, pruning):
         self.archive = archive
-        self.aliases = aliases
         self.pruning = pruning
         self.previous = {}
 
@@ -46,13 +44,14 @@ class Collector:
             for row in pending:
                 self.finish(remote, row)
         slots = {}
+        new_sightings = []
         observed = {}
         incomplete = False
         for slot in sorted(remote.listdir(".")):
             if not SLOT.fullmatch(slot):
                 continue
             try:
-                revision = read_slot(remote, slot, self.aliases)
+                revision = read_slot(remote, slot)
             except (OSError, ValueError):
                 incomplete = True
                 LOG.warning("%s: deferred an unreadable or incomplete slot %s", device, slot)
@@ -65,8 +64,11 @@ class Collector:
                 if not self.archive.completed_overwrite(device, slot, revision):
                     incomplete = True
                     continue
-                self.archive.save(device, slot, revision)
+                new_sightings.append((slot, revision))
             slots[slot] = revision
+        # If several revisions of one offline ID first arrive together, classify the oldest first.
+        for slot, revision in sorted(new_sightings, key=lambda entry: (entry[1].saved_ms, int(entry[0][4:]))):
+            self.archive.save(device, slot, revision)
         self.previous[device] = observed
         preview = [] if incomplete else list(cleanup_candidates(slots))
         outstanding = self.archive.db.execute("SELECT 1 FROM cleanup WHERE device=?", (device,)).fetchone()
@@ -80,6 +82,8 @@ class Collector:
 
     def begin(self, device, remote, candidate):
         target, target_hash, keeper, keeper_hash = candidate
+        if not self.same_offline_character(target_hash, keeper_hash):
+            return False
         for slot, digest in ((target, target_hash), (keeper, keeper_hash)):
             self.archive.files(digest)
             if fingerprint(read_files(remote, slot)) != digest:
@@ -104,6 +108,8 @@ class Collector:
             self.clear(row)
             return True
         if not remote.closed():
+            return False
+        if not self.same_offline_character(row["target_hash"], row["keeper_hash"]):
             return False
         original = self.archive.files(row["target_hash"])
         self.archive.files(row["keeper_hash"])
@@ -135,17 +141,11 @@ class Collector:
             self.archive.db.execute("DELETE FROM cleanup WHERE device=? AND holding=?",
                                     (row["device"], row["holding"]))
 
-    def bind_aliases(self):
-        """Apply operator changes to the archive and invalidate previous previews."""
-        old = self.archive.db.execute("SELECT value FROM settings WHERE key='realm_aliases'").fetchone()
-        if old and json.loads(old[0]) == self.aliases:
-            return
-        if self.archive.db.execute("SELECT 1 FROM cleanup LIMIT 1").fetchone():
-            raise ValueError("Resolve pending cleanup before changing realm aliases")
-        with self.archive.db:
-            for digest, value in self.archive.db.execute("SELECT hash, snapshot FROM revisions"):
-                key = character_key(json.loads(value), self.aliases)
-                self.archive.db.execute("UPDATE revisions SET character_key=? WHERE hash=?", (key, digest))
-            self.archive.db.execute("UPDATE devices SET preview='[]'")
-            self.archive.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
-                                    ("realm_aliases", json.dumps(self.aliases, sort_keys=True)))
+    def same_offline_character(self, target_hash, keeper_hash):
+        rows = self.archive.db.execute("""
+            SELECT json_extract(snapshot, '$.observations.character_id')
+            FROM revisions WHERE hash IN (?, ?)
+        """, (target_hash, keeper_hash)).fetchall()
+        return len(rows) == len({target_hash, keeper_hash}) and rows[0][0] and all(
+            row[0] == rows[0][0] for row in rows
+        )

@@ -15,6 +15,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from dfo_optimizer.character import normalize_character
 from dfo_optimizer.character_files import CARD_BYTES, MAX_SAVE_BYTES, _card_fields, read_json
+from .identity import classify, profiles, write_decision
 
 SLOT = re.compile(r"SAVE(?:0|[1-9][0-9]{0,8})")
 LIMITS = {
@@ -61,8 +62,12 @@ class Revision:
     snapshot: dict
     files: dict
 
+    @property
+    def offline_id(self):
+        return self.snapshot["observations"]["character_id"]
 
-def read_slot(remote, slot, aliases):
+
+def read_slot(remote, slot):
     files = read_files(remote, slot)
     raw_card = read_json(BytesIO(files["SaveInfo.txt"]), CARD_BYTES, "SaveInfo.txt")
     data = read_json(BytesIO(files["SaveData.txt"]), MAX_SAVE_BYTES, "SaveData.txt")
@@ -81,16 +86,7 @@ def read_slot(remote, slot, aliases):
     if not stamp or stamp > now_ms() + 300_000:
         raise ValueError("Invalid save timestamp")
     snapshot = normalize_character(data, card=card)
-    return Revision(fingerprint(files), character_key(snapshot, aliases), name, stamp, snapshot, files)
-
-
-def character_key(snapshot, aliases):
-    name = snapshot["observations"]["name"]
-    provenance = snapshot["provenance"]
-    if provenance.get("realm_copy") and provenance.get("save_name") == "Copied from the realm":
-        if name in aliases:
-            return f"realm:{aliases[name]}"
-    return f'game:{snapshot["observations"]["character_id"]}'
+    return Revision(fingerprint(files), f"game:{identifier}", name, stamp, snapshot, files)
 
 
 SCHEMA = """
@@ -115,15 +111,36 @@ CREATE TABLE IF NOT EXISTS cleanup (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+IDENTITY_TABLES = {
+    "realm_profiles": """(
+    profile TEXT PRIMARY KEY, seed_hash TEXT NOT NULL REFERENCES revisions(hash),
+    device TEXT NOT NULL, signature TEXT NOT NULL
+)""",
+    "identity_overrides": """(
+    hash TEXT PRIMARY KEY REFERENCES revisions(hash), profile TEXT REFERENCES realm_profiles(profile)
+)""",
+    "revision_identity": """(
+    hash TEXT PRIMARY KEY REFERENCES revisions(hash), offline_id TEXT NOT NULL, reason TEXT NOT NULL
+)""",
+}
+
 
 class Archive:
-    def __init__(self, path):
-        self.db = sqlite3.connect(path)
+    def __init__(self, path, *, preview=False):
+        self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True) if preview else sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
+        if preview:
+            for table, definition in IDENTITY_TABLES.items():
+                if not self.db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
+                    self.db.execute(f"CREATE TEMP TABLE {table} {definition}")
+            return
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        for table, definition in IDENTITY_TABLES.items():
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} {definition}")
+        self.db.execute("CREATE INDEX IF NOT EXISTS identity_offline ON revision_identity(offline_id)")
 
     def __enter__(self):
         return self
@@ -142,6 +159,14 @@ class Archive:
                              json.dumps(revision.snapshot, allow_nan=False), stream.getvalue()))
             self.db.execute("INSERT OR IGNORE INTO sightings VALUES (?, ?, ?, ?)",
                             (device, slot, revision.hash, now_ms()))
+            prior = self.db.execute("""
+                SELECT 1 FROM revision_identity AS identity JOIN revisions AS existing USING(hash)
+                WHERE identity.offline_id=? AND existing.rowid <
+                    (SELECT rowid FROM revisions WHERE hash=?) LIMIT 1
+            """, (revision.offline_id, revision.hash)).fetchone()
+            key, reason = classify(self.db, revision.hash, revision.snapshot, revision.files,
+                                   profiles(self.db), prior is not None)
+            write_decision(self.db, revision.hash, revision.offline_id, key, reason)
 
     def archived_at_slot(self, device, slot, digest):
         return self.db.execute("SELECT 1 FROM sightings WHERE device=? AND slot=? AND hash=?",
