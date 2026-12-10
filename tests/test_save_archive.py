@@ -65,6 +65,231 @@ def revision(name, identifier, time, *, realm=False, face=0, continuation=False)
     return {"SaveData.txt": json.dumps(game).encode(), "SaveInfo.txt": json.dumps(card).encode()}
 
 
+def settled_scan(collector, device, remote):
+    collector.scan(device, remote)
+    collector.scan(device, remote)
+
+
+def enroll_realm(archive, path, remote, *, seed_slot="SAVE1"):
+    settled_scan(Collector(archive, {"pc": False}), "pc", remote)
+    seed = fingerprint(remote.dirs[seed_slot])
+    reindex(archive, enrollment=("arden", seed, "pc"), source=path, backup=path.parent / "backup")
+    return seed
+
+
+def preview(archive, device="pc"):
+    row = archive.db.execute("SELECT preview FROM devices WHERE id=?", (device,)).fetchone()
+    return json.loads(row[0])
+
+
+def test_verified_realm_exports_preview_prune_and_stay_exportable(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    older = revision("Arden", "copy0", 1, realm=True)
+    newer = revision("Arden", "copy1", 2, realm=True)
+    newer_data = json.loads(newer["SaveData.txt"])
+    newer["SaveData.txt"] = json.dumps(newer_data, indent=2, sort_keys=True).encode()
+    older["Screenshot.png"] = b"older screenshot"
+    newer["Screenshot.jpg"] = b"newer screenshot"
+    remote.dirs.update(SAVE0=older.copy(), SAVE1=newer.copy())
+    older_hash = fingerprint(older)
+    with Archive(path) as archive:
+        newer_hash = enroll_realm(archive, path, remote)
+        settled_scan(Collector(archive, {"pc": False}), "pc", remote)
+        assert preview(archive) == [["SAVE0", older_hash, "SAVE1", newer_hash]]
+        assert set(remote.dirs) == {"SAVE0", "SAVE1"}
+
+        collector = Collector(archive, {"pc": True})
+        collector.scan("pc", remote)
+        assert preview(archive) == []
+        remote.active = True
+        collector.scan("pc", remote)
+        assert set(remote.dirs) == {"SAVE0", "SAVE1"}
+        remote.active = False
+        collector.scan("pc", remote)
+        assert set(remote.dirs) == {"SAVE1"}
+        assert archive.files(older_hash) == older
+        assert archive.files(newer_hash) == newer
+        assert not archive.db.execute("SELECT 1 FROM cleanup").fetchone()
+
+        remote.dirs["SAVE0"] = revision("Arden", "copy2", 3, realm=True)
+        newest = fingerprint(remote.dirs["SAVE0"])
+        settled_scan(collector, "pc", remote)
+        assert set(remote.dirs) == {"SAVE0"}
+        assert SaveReader(path).get_latest_save("realm:arden")["revision_hash"] == newest
+
+
+def test_realm_pruning_keeps_newest_export_when_game_state_changes(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    originals = {}
+    for slot, saved_ms, gold in (("SAVE0", 1, 100), ("SAVE1", 3, 9), ("SAVE2", 2, 50)):
+        files = revision("Arden", f"copy-{slot}", saved_ms, realm=True)
+        data = json.loads(files["SaveData.txt"])
+        files["SaveData.txt"] = json.dumps({**data, "goldPieces": gold}).encode()
+        originals[slot] = files
+        remote.dirs[slot] = files.copy()
+    with Archive(path) as archive:
+        keeper_hash = enroll_realm(archive, path, remote)
+        settled_scan(Collector(archive, {"pc": True}), "pc", remote)
+        assert {tuple(candidate) for candidate in preview(archive)} == {
+            (slot, fingerprint(originals[slot]), "SAVE1", keeper_hash) for slot in ("SAVE0", "SAVE2")
+        }
+        assert remote.dirs == {"SAVE1": originals["SAVE1"]}
+        for files in originals.values():
+            assert archive.files(fingerprint(files)) == files
+        assert SaveReader(path).get_latest_save("realm:arden")["revision_hash"] == keeper_hash
+
+
+def test_realm_pruning_uses_approved_device_even_for_previously_matched_hashes(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    pc = Device()
+    pc.dirs.update(SAVE0=revision("Arden", "copy0", 1, realm=True),
+                   SAVE1=revision("Arden", "copy1", 2, realm=True))
+    deck = Device()
+    deck.dirs.update(pc.dirs)
+    with Archive(path) as archive:
+        enroll_realm(archive, path, pc)
+        collector = Collector(archive, {"pc": True, "deck": True})
+        settled_scan(collector, "deck", deck)
+        assert preview(archive, "deck") == []
+        assert set(deck.dirs) == {"SAVE0", "SAVE1"}
+        settled_scan(collector, "pc", pc)
+        assert set(pc.dirs) == {"SAVE1"}
+
+
+@pytest.mark.parametrize("override_profile", ["arden", None], ids=["attached", "detached"])
+def test_manual_identity_overrides_preserve_realm_exports(tmp_path, override_profile):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    remote.dirs.update(SAVE0=revision("Arden", "copy0", 1, realm=True),
+                       SAVE1=revision("Arden", "copy1", 2, realm=True))
+    with Archive(path) as archive:
+        enroll_realm(archive, path, remote)
+        collector = Collector(archive, {"pc": False})
+        settled_scan(collector, "pc", remote)
+        assert preview(archive)
+        override(archive, fingerprint(remote.dirs["SAVE0"]), override_profile)
+        assert preview(archive) == []
+        settled_scan(Collector(archive, {"pc": True}), "pc", remote)
+        assert preview(archive) == []
+        assert set(remote.dirs) == {"SAVE0", "SAVE1"}
+
+
+def test_realm_pruning_rechecks_identity_after_preview(tmp_path, monkeypatch):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    remote.dirs.update(SAVE0=revision("Arden", "copy0", 1, realm=True),
+                       SAVE1=revision("Arden", "copy1", 2, realm=True))
+    target_hash = fingerprint(remote.dirs["SAVE0"])
+    with Archive(path) as archive:
+        keeper_hash = enroll_realm(archive, path, remote)
+        collector = Collector(archive, {"pc": True})
+        collector.scan("pc", remote)
+        closed = remote.closed
+
+        def detach_after_preview():
+            assert preview(archive) == [["SAVE0", target_hash, "SAVE1", keeper_hash]]
+            with Archive(path) as operator_archive:
+                override(operator_archive, target_hash, None)
+            monkeypatch.setattr(remote, "closed", closed)
+            return True
+
+        monkeypatch.setattr(remote, "closed", detach_after_preview)
+        collector.scan("pc", remote)
+        assert set(remote.dirs) == {"SAVE0", "SAVE1"}
+        assert not archive.db.execute("SELECT 1 FROM cleanup").fetchone()
+
+
+@pytest.mark.parametrize("continuation_on_device", [True, False], ids=["live", "archive-only"])
+def test_played_realm_copy_keeps_ordinary_offline_pruning(tmp_path, continuation_on_device):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    remote.dirs.update(SAVE0=revision("Arden", "copy0", 1, realm=True),
+                       SAVE1=revision("Arden", "copy1", 2, realm=True),
+                       SAVE2=revision("Arden", "copy0", 3, realm=True, continuation=True))
+    transfer_hash = fingerprint(remote.dirs["SAVE0"])
+    continuation_hash = fingerprint(remote.dirs["SAVE2"])
+    with Archive(path) as archive:
+        enroll_realm(archive, path, remote)
+        collector = Collector(archive, {"pc": True})
+        if not continuation_on_device:
+            del remote.dirs["SAVE2"]
+        settled_scan(collector, "pc", remote)
+        if continuation_on_device:
+            assert preview(archive) == [["SAVE0", transfer_hash, "SAVE2", continuation_hash]]
+            assert set(remote.dirs) == {"SAVE1", "SAVE2"}
+        else:
+            assert preview(archive) == []
+            assert set(remote.dirs) == {"SAVE0", "SAVE1"}
+
+
+def test_multiple_live_slots_for_one_id_use_numeric_same_id_tie_break(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    older = revision("Arden", "copy0", 1, realm=True)
+    remote.dirs.update(SAVE1=revision("Arden", "copy1", 2, realm=True), SAVE2=older, SAVE10=older.copy())
+    with Archive(path) as archive:
+        enroll_realm(archive, path, remote)
+        settled_scan(Collector(archive, {"pc": True}), "pc", remote)
+        old_hash = fingerprint(older)
+        assert preview(archive) == [["SAVE10", old_hash, "SAVE2", old_hash]]
+        assert set(remote.dirs) == {"SAVE1", "SAVE2"}
+
+
+def test_realm_pruning_preserves_group_with_ambiguous_newest_timestamp(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    remote.dirs.update(SAVE0=revision("Arden", "copy0", 1, realm=True),
+                       SAVE1=revision("Arden", "copy1", 2, realm=True),
+                       SAVE2=revision("Arden", "copy2", 2, realm=True))
+    tied_data = json.loads(remote.dirs["SAVE2"]["SaveData.txt"])
+    remote.dirs["SAVE2"]["SaveData.txt"] = json.dumps({**tied_data, "goldPieces": 100}).encode()
+    with Archive(path) as archive:
+        enroll_realm(archive, path, remote)
+        settled_scan(Collector(archive, {"pc": True}), "pc", remote)
+        assert preview(archive) == []
+        assert set(remote.dirs) == {"SAVE0", "SAVE1", "SAVE2"}
+
+
+@pytest.mark.parametrize("keeper_changed", [False, True], ids=["verified-keeper", "changed-keeper"])
+def test_restart_revalidates_interrupted_realm_pruning(tmp_path, monkeypatch, keeper_changed):
+    path = tmp_path / "archive.sqlite3"
+    remote = Device()
+    older = revision("Arden", "copy0", 1, realm=True)
+    remote.dirs.update(SAVE0=older.copy(), SAVE1=revision("Arden", "copy1", 2, realm=True))
+    remove = remote.remove
+
+    def interrupt_after_delete(file):
+        remove(file)
+        raise ConnectionError("lost connection after delete")
+
+    with Archive(path) as archive:
+        enroll_realm(archive, path, remote)
+        collector = Collector(archive, {"pc": True})
+        collector.scan("pc", remote)
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(remote, "remove", interrupt_after_delete)
+            with pytest.raises(ConnectionError, match="lost connection"):
+                collector.scan("pc", remote)
+        pending = archive.db.execute("SELECT holding, purging FROM cleanup").fetchone()
+        assert pending["purging"] == 1
+        held_slot = f'{pending["holding"]}/SAVE0'
+        held_files = remote.dirs[held_slot].copy()
+    if keeper_changed:
+        remote.dirs["SAVE1"]["Screenshot.png"] = b"keeper changed while cleanup was interrupted"
+    with Archive(path) as archive:
+        Collector(archive, {"pc": True}).scan("pc", remote)
+        assert archive.files(fingerprint(older)) == older
+        pending = archive.db.execute("SELECT holding FROM cleanup").fetchone()
+        if keeper_changed:
+            assert pending
+            assert remote.dirs[held_slot] == held_files
+        else:
+            assert not pending
+            assert set(remote.dirs) == {"SAVE1"}
+
+
 def test_archive_gate_and_reused_slot(tmp_path):
     remote = Device()
     remote.dirs.update(SAVE0=revision("Arden", "first", 1, realm=True),
