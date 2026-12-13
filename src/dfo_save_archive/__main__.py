@@ -12,7 +12,7 @@ import time
 import tomllib
 
 from .archive import Archive, now_ms, reader
-from .identity import VERSION, override, reindex
+from .identity import READABLE_VERSIONS, override, reindex
 from .poller import Collector
 
 LOG = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def poll(db_path, config_path):
     devices = configuration(config_path)
     with Archive(db_path) as archive:
         version = archive.db.execute("SELECT value FROM settings WHERE key='identity_version'").fetchone()
-        if version and version[0] != VERSION:
+        if version and version[0] not in READABLE_VERSIONS:
             raise ValueError("Unsupported archive identity version")
         if archive.db.execute("""
             SELECT 1 FROM revisions LEFT JOIN revision_identity USING(hash)

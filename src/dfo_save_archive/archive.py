@@ -116,6 +116,10 @@ IDENTITY_TABLES = {
     profile TEXT PRIMARY KEY, seed_hash TEXT NOT NULL REFERENCES revisions(hash),
     device TEXT NOT NULL, signature TEXT NOT NULL
 )""",
+    "realm_profile_devices": """(
+    profile TEXT NOT NULL REFERENCES realm_profiles(profile), device TEXT NOT NULL,
+    seed_hash TEXT NOT NULL REFERENCES revisions(hash), PRIMARY KEY(profile, device)
+)""",
     "identity_overrides": """(
     hash TEXT PRIMARY KEY REFERENCES revisions(hash), profile TEXT REFERENCES realm_profiles(profile)
 )""",
