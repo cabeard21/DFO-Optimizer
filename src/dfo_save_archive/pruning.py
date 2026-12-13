@@ -2,12 +2,13 @@
 
 from collections import defaultdict
 
+from .identity import APPROVED_DEVICES
+
 
 def _identity(db, device, slot, digest):
-    return db.execute("""
+    return db.execute(f"""
         SELECT identity.offline_id, revision.saved_ms,
-               CASE WHEN profile.device = sighting.device
-                         AND identity.reason = 'matched_profile'
+               CASE WHEN identity.reason = 'matched_profile'
                          AND NOT EXISTS (
                              SELECT 1 FROM revision_identity AS other
                              WHERE other.offline_id = identity.offline_id AND other.hash <> identity.hash
@@ -16,7 +17,8 @@ def _identity(db, device, slot, digest):
         FROM sightings AS sighting
         JOIN revisions AS revision ON revision.hash = sighting.hash
         JOIN revision_identity AS identity ON identity.hash = revision.hash
-        LEFT JOIN realm_profiles AS profile ON revision.character_key = 'realm:' || profile.profile
+        LEFT JOIN ({APPROVED_DEVICES}) AS profile
+               ON revision.character_key = 'realm:' || profile.profile AND profile.device = sighting.device
         WHERE sighting.device = ? AND sighting.slot = ? AND sighting.hash = ?
     """, (device, slot, digest)).fetchone()
 

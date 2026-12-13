@@ -151,6 +151,85 @@ def test_realm_pruning_uses_approved_device_even_for_previously_matched_hashes(t
         assert set(pc.dirs) == {"SAVE1"}
 
 
+def test_second_device_reindex_preserves_device_local_keepers(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    pc, deck = Device(), Device()
+    for i in range(3):
+        pc.dirs[f"SAVE{i}"] = revision("Arden", f"pc{i}", i + 10, realm=True)
+        deck.dirs[f"SAVE{i}"] = revision("Arden", f"deck{i}", i + 1, realm=True)
+    pc_original = {slot: files.copy() for slot, files in pc.dirs.items()}
+    deck_original = {slot: files.copy() for slot, files in deck.dirs.items()}
+    deck_hashes = {slot: fingerprint(files) for slot, files in deck_original.items()}
+    enrollment = ("arden", deck_hashes["SAVE2"], "deck")
+    with Archive(path) as archive:
+        pc_seed = enroll_realm(archive, path, pc)
+        archive.setting("identity_version", "1")
+        settled_scan(Collector(archive, {"deck": False}), "deck", deck)
+        archive.db.execute("DROP TABLE IF EXISTS realm_profile_devices")
+
+    before = path.read_bytes()
+    with Archive(path, preview=True) as archive:
+        expected = reindex(archive, enrollment=enrollment)
+    assert path.read_bytes() == before
+    assert {(row["hash"], row["to"], row["reason"]) for row in expected["changes"]} == {
+        (digest, "realm:arden", "matched_profile") for digest in deck_hashes.values()
+    }
+
+    backup = tmp_path / "before-deck.sqlite3"
+    with Archive(path) as archive:
+        assert reindex(archive, enrollment=enrollment, source=path, backup=backup) == expected
+        assert archive.db.execute("SELECT seed_hash FROM realm_profiles WHERE profile='arden'").fetchone()[0] == pc_seed
+        assert archive.db.execute("SELECT value FROM settings WHERE key='identity_version'").fetchone()[0] == "2"
+    assert {row["id"] for row in SaveReader(backup).list_characters()["characters"]} == {
+        "realm:arden", "game:deck0", "game:deck1", "game:deck2"
+    }
+
+    with Archive(path) as archive:
+        assert reindex(archive)["changes"] == []
+        assert reindex(archive, enrollment=enrollment, source=path, backup=tmp_path / "retry.sqlite3")["changes"] == []
+        approvals = archive.db.execute("SELECT profile, device, seed_hash FROM realm_profile_devices").fetchall()
+        assert [tuple(approval) for approval in approvals] == [("arden", "deck", deck_hashes["SAVE2"])]
+        collector = Collector(archive, {"pc": False, "deck": True, "third": True})
+        settled_scan(collector, "pc", pc)
+        third = Device()
+        third.dirs.update({slot: files.copy() for slot, files in deck_original.items()})
+        settled_scan(collector, "third", third)
+        assert preview(archive, "third") == []
+        assert third.dirs == deck_original
+        settled_scan(collector, "deck", deck)
+        assert {tuple(candidate) for candidate in preview(archive, "deck")} == {
+            (slot, deck_hashes[slot], "SAVE2", deck_hashes["SAVE2"]) for slot in ("SAVE0", "SAVE1")
+        }
+        assert deck.dirs == {"SAVE2": deck_original["SAVE2"]}
+        assert pc.dirs == pc_original
+        assert not archive.db.execute("SELECT 1 FROM cleanup").fetchone()
+        for slot, digest in deck_hashes.items():
+            assert archive.files(digest) == deck_original[slot]
+        reader = SaveReader(path)
+        assert [row["id"] for row in reader.list_characters()["characters"]] == ["realm:arden"]
+        assert reader.get_latest_save("Arden")["revision_hash"] == fingerprint(pc_original["SAVE2"])
+        for device, remote, time in (("pc", pc, 13), ("deck", deck, 14)):
+            remote.dirs["SAVE3"] = revision("Arden", f"new-{device}", time, realm=True)
+            settled_scan(collector, device, remote)
+            assert reader.get_latest_save("realm:arden")["revision_hash"] == fingerprint(remote.dirs["SAVE3"])
+        assert [row["id"] for row in reader.list_characters()["characters"]] == ["realm:arden"]
+
+
+def test_second_device_reindex_rejects_invalid_seed_evidence(tmp_path):
+    path = tmp_path / "archive.sqlite3"
+    pc, deck = Device(), Device()
+    pc.dirs["SAVE0"] = revision("Arden", "pc-seed", 1, realm=True)
+    deck.dirs["SAVE0"] = revision("Arden", "different-face", 2, realm=True, face=1)
+    deck.dirs["SAVE1"] = revision("Arden", "continued", 3, realm=True, continuation=True)
+    with Archive(path) as archive:
+        pc_seed = enroll_realm(archive, path, pc, seed_slot="SAVE0")
+        settled_scan(Collector(archive, {"deck": False}), "deck", deck)
+        for seed in (pc_seed, *(fingerprint(files) for files in deck.dirs.values())):
+            with pytest.raises(ValueError):
+                reindex(archive, enrollment=("arden", seed, "deck"))
+        assert not archive.db.execute("SELECT 1 FROM realm_profile_devices").fetchone()
+
+
 @pytest.mark.parametrize("override_profile", ["arden", None], ids=["attached", "detached"])
 def test_manual_identity_overrides_preserve_realm_exports(tmp_path, override_profile):
     path = tmp_path / "archive.sqlite3"

@@ -6,8 +6,14 @@ import json
 import os
 import sqlite3
 
-VERSION = "1"
+VERSION = "2"
+READABLE_VERSIONS = {"1", VERSION}
 COPY_NAME = "Copied from the realm"
+APPROVED_DEVICES = """
+    SELECT profile, device FROM realm_profiles
+    UNION ALL
+    SELECT profile, device FROM realm_profile_devices
+"""
 
 
 def is_transfer(snapshot):
@@ -30,8 +36,16 @@ def signature(files):
 
 
 def profiles(db):
-    return {row["profile"]: (row["seed_hash"], row["device"], row["signature"])
-            for row in db.execute("SELECT * FROM realm_profiles ORDER BY profile")}
+    enrolled = {}
+    for row in db.execute(f"""
+        SELECT profile.profile, profile.signature, approval.device
+        FROM realm_profiles AS profile
+        JOIN ({APPROVED_DEVICES}) AS approval USING (profile)
+        ORDER BY profile.profile
+    """):
+        _, devices = enrolled.get(row["profile"], (row["signature"], frozenset()))
+        enrolled[row["profile"]] = (row["signature"], devices | {row["device"]})
+    return enrolled
 
 
 def sighted_devices(db, digest):
@@ -51,10 +65,10 @@ def classify(db, digest, snapshot, files, enrolled, prior):
     fingerprint = signature(files)
     if fingerprint is None:
         return base, "incomplete_identity"
-    matching = [(profile, device) for profile, (_, device, expected) in enrolled.items()
+    matching = [(profile, approved) for profile, (expected, approved) in enrolled.items()
                 if fingerprint == expected]
     devices = sighted_devices(db, digest)
-    matches = [profile for profile, device in matching if device in devices]
+    matches = [profile for profile, approved in matching if not approved.isdisjoint(devices)]
     if len(matches) == 1:
         return f"realm:{matches[0]}", "matched_profile"
     if len(matches) > 1:
@@ -78,10 +92,20 @@ def with_enrollment(archive, enrolled, enrollment):
     match = signature(archive.files(digest))
     if not is_transfer(snapshot) or match is None or device not in sighted_devices(archive.db, digest):
         raise ValueError("Enrollment requires a transfer with complete identity seen on the approved device")
-    value = (digest, device, match)
-    if profile in enrolled and enrolled[profile] != value:
-        raise ValueError("This profile is already enrolled with a different seed or device")
-    return {**enrolled, profile: value}
+    expected, devices = enrolled.get(profile, (match, frozenset()))
+    if match != expected:
+        raise ValueError("The seed revision does not match the enrolled profile signature")
+    return {**enrolled, profile: (expected, devices | {device})}
+
+
+def write_enrollment(db, existing, enrolled, enrollment):
+    profile, digest, device = enrollment
+    if profile not in existing:
+        db.execute("INSERT INTO realm_profiles (profile, seed_hash, device, signature) VALUES (?, ?, ?, ?)",
+                   (profile, digest, device, enrolled[profile][0]))
+    elif device not in existing[profile][1]:
+        db.execute("INSERT INTO realm_profile_devices (profile, device, seed_hash) VALUES (?, ?, ?)",
+                   (profile, device, digest))
 
 
 def revision_row(db, digest):
@@ -122,17 +146,17 @@ def reindex(archive, *, enrollment=None, source=None, backup=None):
     db = archive.db
     with transaction(db, write=backup is not None):
         old = db.execute("SELECT value FROM settings WHERE key='identity_version'").fetchone()
-        if old and old[0] != VERSION:
+        if old and old[0] not in READABLE_VERSIONS:
             raise ValueError("Unsupported archive identity version")
-        enrolled = with_enrollment(archive, profiles(db), enrollment)
+        existing = profiles(db)
+        enrolled = with_enrollment(archive, existing, enrollment)
         decisions = regroup(archive, enrolled)
         changes = [decision for decision in decisions if decision["from"] != decision["to"]]
         if backup is not None:
             require_no_cleanup(db)
             verified_backup(source, backup)
             if enrollment is not None:
-                profile = enrollment[0]
-                db.execute("INSERT OR IGNORE INTO realm_profiles VALUES (?, ?, ?, ?)", (profile, *enrolled[profile]))
+                write_enrollment(db, existing, enrolled, enrollment)
             for row in decisions:
                 write_decision(db, row["hash"], row["offline_id"], row["to"], row["reason"])
             db.execute("UPDATE devices SET preview='[]'")

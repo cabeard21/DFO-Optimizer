@@ -200,11 +200,25 @@ configuration no longer enrolls profiles. Use `status` to inspect identity
 decisions, `attach REVISION_HASH rehvun` or `detach REVISION_HASH` to correct
 one revision, and `export REVISION_HASH DESTINATION` to restore its files.
 
+To approve a second device for the same profile, reuse the profile name and
+supply the hash of a matching realm export archived from that device. For
+example, with the poller still stopped and both pruning flags off:
+
+```sh
+python -m dfo_save_archive reindex --profile rehvun --seed "$DECK_SEED" --device deck
+python -m dfo_save_archive reindex --profile rehvun --seed "$DECK_SEED" --device deck --apply --backup /data/before-deck-approval.sqlite3
+python -m dfo_save_archive reindex
+```
+
+Review the Deck hashes in the first preview and expect zero changes in the
+last. The existing PC approval continues to apply. Use the pre-apply backup
+if rolling back to an image that only supports identity version 1.
+
 ### Preview and enable device pruning
 
 With `prune = false`, let the poller complete two stable scans and inspect the
-target and keeper pairs in `python -m dfo_save_archive status`. On a profile's
-approved device, cleanup keeps the automatically matched realm export with the
+target and keeper pairs in `python -m dfo_save_archive status`. On each of a
+profile's approved devices, cleanup keeps the automatically matched realm export with the
 latest save-card timestamp, including when older exports contain different game
 state. Cleanup preserves exports when distinct saves tie for newest. The game
 also marks copies of recovered unsent realm progress as realm exports. Those
